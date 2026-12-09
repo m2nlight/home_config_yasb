@@ -1,0 +1,34 @@
+# YASB's configuration. Every option is explained at https://docs.yasb.dev/preview
+
+update_check: true
+theme: yasb
+bars:
+  yasb-bar:
+    layout: default
+    screens:
+      - '*'
+    edge: top
+    thickness: 40
+    always_on_top: true
+    hide_on_fullscreen: true
+    auto_hide: never
+    reserve_space: true
+    backdrop: false
+    widgets:
+      left:
+        - Weather
+        - Cpu
+        - Memory
+        - NetworkTraffic
+        - Github
+        - DeepSeekBalance
+      center:
+        - ActiveWindow
+      right:
+        - WindowSwitcher
+        - Reminder
+        - Systray
+        - Network
+        - Volume
+        - Clock
+        - Notifications
