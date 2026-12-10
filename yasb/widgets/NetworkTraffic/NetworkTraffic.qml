@@ -144,7 +144,7 @@ Item {
     readonly property string edge: bar.edge
     readonly property bool shown: !settings.hideWhenOffline || monitor.data.connected
 
-    function speed(bytesPerSecond: real, threshold: real, showUnit: bool): string {
+    function speed(bytesPerSecond: real, threshold: real): string {
         const bits = settings.speedUnit !== "bytes"
         const base = bits ? 1000 : 1024
         const units = bits ? ["bps", "Kbps", "Mbps", "Gbps", "Tbps"] : ["B/s", "KiB/s", "MiB/s", "GiB/s", "TiB/s"]
@@ -154,8 +154,7 @@ Item {
             value /= base
             ++unit
         }
-        const suffix = showUnit ? " " + units[unit] : ""
-        return (value === 0 ? "0" : value.toFixed(Math.max(0, Math.min(settings.decimals, 3)))) + suffix
+        return (value === 0 ? "0" : value.toFixed(Math.max(0, Math.min(settings.decimals, 3)))) + " " + units[unit]
     }
 
     function dataSize(bytes: real): string {
@@ -181,8 +180,8 @@ Item {
         const data = monitor.data
         const today = monitor.history.hourly
         const values = {
-            download_speed: speed(data.downloadRate, settings.minimumDownloadRate, false),
-            upload_speed: speed(data.uploadRate, settings.minimumUploadRate, false),
+            download_speed: speed(data.downloadRate, settings.minimumDownloadRate),
+            upload_speed: speed(data.uploadRate, settings.minimumUploadRate),
             session_downloaded: dataSize(data.sessionDownloaded),
             session_uploaded: dataSize(data.sessionUploaded),
             session_time: duration(data.sessionSeconds),
@@ -330,7 +329,7 @@ Item {
         visible: networkTraffic.settings.tooltip && mouse.containsMouse && !popup.visible
         delay: 400
         text: monitor.error || qsTr("Upload: %1\nDownload: %2")
-            .arg(networkTraffic.speed(monitor.data.uploadRate, 0, true)).arg(networkTraffic.speed(monitor.data.downloadRate, 0, true))
+            .arg(networkTraffic.speed(monitor.data.uploadRate, 0)).arg(networkTraffic.speed(monitor.data.downloadRate, 0))
         y: networkTraffic.edge === "bottom" ? -implicitHeight - 6 : networkTraffic.height + 6
     }
 
@@ -366,8 +365,8 @@ Item {
 
             property int period: 1
             property int hoveredIndex: -1
-            readonly property string downloadText: networkTraffic.speed(monitor.data.downloadRate, 0, true)
-            readonly property string uploadText: networkTraffic.speed(monitor.data.uploadRate, 0, true)
+            readonly property string downloadText: networkTraffic.speed(monitor.data.downloadRate, 0)
+            readonly property string uploadText: networkTraffic.speed(monitor.data.uploadRate, 0)
 
             readonly property bool hasHistory: monitor.data.connected && !monitor.history.loading && points.length > 0
             readonly property var points: {
