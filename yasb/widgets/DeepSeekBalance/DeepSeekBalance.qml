@@ -223,12 +223,6 @@ Item {
         onClicked: root.togglePopup()
     }
 
-    ToolTip {
-        visible: labelArea.containsMouse
-        text: root.settings.apiKey === "" ? "点击配置 DeepSeek API Key 与显示内容" : "点击设置 DeepSeek"
-        delay: 600
-    }
-
     BackdropPopup {
         id: settingsPopup
         property real reveal: 0
