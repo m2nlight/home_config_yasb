@@ -1,6 +1,6 @@
 # YASB's configuration. Every option is explained at https://docs.yasb.dev/preview
 
-update_check: true
+update_check: false
 theme: yasb
 bars:
   yasb-bar:
@@ -8,7 +8,9 @@ bars:
     screens:
       - '*'
     edge: top
-    thickness: 40
+    thickness: 24
+    margin:
+      bottom: 0
     always_on_top: true
     hide_on_fullscreen: true
     auto_hide: never
@@ -19,16 +21,17 @@ bars:
         - Weather
         - Cpu
         - Memory
-        - NetworkTraffic
         - Github
         - DeepSeekBalance
+        - NetworkTraffic
       center:
-        - ActiveWindow
+        #- ActiveWindow
+        - Clock
       right:
         - WindowSwitcher
         - Reminder
         - Systray
         - Network
         - Volume
-        - Clock
+        - Battery
         - Notifications
