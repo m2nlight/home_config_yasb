@@ -178,37 +178,32 @@ Item {
 
     function format(template: string): string {
         const data = monitor.data
-        const today = monitor.history.hourly
+        // Resolve only placeholders the label actually uses: history scans are expensive.
         const values = {
-            download_speed: speed(data.downloadRate, settings.minimumDownloadRate),
-            upload_speed: speed(data.uploadRate, settings.minimumUploadRate),
-            session_downloaded: dataSize(data.sessionDownloaded),
-            session_uploaded: dataSize(data.sessionUploaded),
-            session_time: duration(data.sessionSeconds),
-            today_downloaded: dataSize(today.reduce((sum, point) => sum + point.downloaded, 0)),
-            today_uploaded: dataSize(today.reduce((sum, point) => sum + point.uploaded, 0)),
-            week_downloaded: dataSize(usage(7, "downloaded")),
-            week_uploaded: dataSize(usage(7, "uploaded")),
-            month_downloaded: dataSize(usage(30, "downloaded")),
-            month_uploaded: dataSize(usage(30, "uploaded")),
-            network: data.profileName,
-            adapter: data.adapterName,
-            ip: data.ipAddress
+            download_speed: () => speed(data.downloadRate, settings.minimumDownloadRate),
+            upload_speed: () => speed(data.uploadRate, settings.minimumUploadRate),
+            session_downloaded: () => dataSize(data.sessionDownloaded),
+            session_uploaded: () => dataSize(data.sessionUploaded),
+            session_time: () => duration(data.sessionSeconds),
+            today_downloaded: () => dataSize(monitor.history.hourly.reduce((sum, point) => sum + point.downloaded, 0)),
+            today_uploaded: () => dataSize(monitor.history.hourly.reduce((sum, point) => sum + point.uploaded, 0)),
+            week_downloaded: () => dataSize(usage(7, "downloaded")),
+            week_uploaded: () => dataSize(usage(7, "uploaded")),
+            month_downloaded: () => dataSize(usage(30, "downloaded")),
+            month_uploaded: () => dataSize(usage(30, "uploaded")),
+            network: () => data.profileName,
+            adapter: () => data.adapterName,
+            ip: () => data.ipAddress
         }
         return template.replace(/\{(\w+)\}/g,
-            (match, name) => Object.prototype.hasOwnProperty.call(values, name) ? values[name] : match)
+            (match, name) => values[name] ? values[name]() : match)
     }
 
     function duration(seconds: real): string {
-        const value = Math.max(0, Math.floor(seconds))
-        const days = Math.floor(value / 86400)
-        const hours = Math.floor(value / 3600) % 24
-        const minutes = Math.floor(value / 60) % 60
-        if (days > 0)
-            return `${days}d ${hours}h`
-        if (value >= 3600)
-            return `${Math.floor(value / 3600)}h ${minutes}m`
-        return value >= 60 ? `${Math.floor(value / 60)}m` : `${value}s`
+        const v = Math.max(0, Math.floor(seconds))
+        if (v >= 86400) return `${Math.floor(v / 86400)}d ${Math.floor(v / 3600) % 24}h`
+        if (v >= 3600) return `${Math.floor(v / 3600)}h ${Math.floor(v / 60) % 60}m`
+        return v >= 60 ? `${Math.floor(v / 60)}m` : `${v}s`
     }
 
     function placePopup() {
@@ -370,6 +365,8 @@ Item {
 
             readonly property bool hasHistory: monitor.data.connected && !monitor.history.loading && points.length > 0
             readonly property var points: {
+                // Skip filtering a 30-day history while the popup is closed.
+                if (!popup.visible && popup.reveal <= 0) return []
                 if (period === 0)
                     return monitor.history.hourly
                 const start = new Date()

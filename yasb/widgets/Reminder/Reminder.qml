@@ -29,10 +29,14 @@ Item {
         property real popupGap: theme.popup.gap
 
         // Behaviour
-        property int checkInterval: 1000
+        // Idle poll rate; check() drops to 1s while a reminder/snooze is near.
+        property int checkInterval: 5000
         property int snoozeMinutes: 5
         property bool playSound: false
-        property int autoCloseSeconds: 0
+        // Hide the popup after 10 minutes when it is left unattended.
+        property int autoCloseSeconds: 600
+        // Deleted reminders stay in the trash for 30 days before being purged.
+        property int trashDays: 30
 
         // Popup / alert look
         property int popupWidth: 420
@@ -88,10 +92,13 @@ Item {
     implicitHeight: settings.iconSize + 8
 
     property var reminders: []
+    property var trash: []
     property var fired: ({})
     property var snoozes: []
-    property var pending: []
+    // One boolean per reminder: true while it has an unhandled alert.
+    property var unhandled: ({})
     property var alertItems: []
+    property bool trashVisible: false
     property string seenBatch: ""
     property string seenAction: ""
     property var draft: ({})
@@ -99,10 +106,22 @@ Item {
     property bool formVisible: false
     property string formError: ""
 
+    // Caches avoid re-parsing/reassigning state on every timer tick.
+    property string storeRawCache: ""
+    property string syncRawCache: ""
+    property var syncCache: null
+    property string lastMinute: ""
+    property string lastDay: ""
+    property int pollInterval: 5000
+
     readonly property string storeFile: dataFolder.file("reminder.json")
     readonly property string syncFile: dataFolder.file("sync.json")
+    // One bar per screen, so a single screen means no other instance to sync with.
+    readonly property bool soloInstance: Qt.application.screens.length <= 1
     readonly property int enabledCount: reminders.filter(r => r.enabled).length
-    readonly property int dueCount: pending.length
+    // One dot per user-defined reminder, no matter how many times it fired or was snoozed.
+    readonly property int dueCount: Object.keys(reminder.unhandled || ({})).length
+    readonly property int trashCount: trash.length
     readonly property string nextTime: {
         let best = ""
         for (const r of reminders) {
@@ -144,11 +163,54 @@ Item {
         }
     }
 
+    function normalizeTrashed(source: var): var {
+        const entry = normalize(source)
+        entry.deletedAt = Number(source.deletedAt) || Date.now()
+        return entry
+    }
+
+    function trashDate(ms: var): string {
+        return ymd(new Date(Number(ms) || Date.now()))
+    }
+
+    // Accepts the new flag map, or the legacy pending array from older stores.
+    function normalizeUnhandled(source: var): var {
+        const result = ({})
+        if (Array.isArray(source)) {
+            for (const item of source) {
+                const id = item && (item.source || item.id || item.key)
+                if (id) result[id] = true
+            }
+        } else if (source && typeof source === "object") {
+            for (const id of Object.keys(source)) {
+                if (source[id]) result[id] = true
+            }
+        }
+        return result
+    }
+
+    function addUnhandled(ids: var) {
+        const next = Object.assign({}, unhandled)
+        for (const id of ids) {
+            if (id) next[id] = true
+        }
+        unhandled = next
+    }
+
+    function dropUnhandled(ids: var) {
+        const next = Object.assign({}, unhandled)
+        for (const id of ids) {
+            if (id) delete next[id]
+        }
+        unhandled = next
+    }
+
     function loadStore() {
         let data = ({})
         const exists = FileStore.exists(storeFile)
         if (exists) {
-            const raw = FileStore.read(storeFile)
+            const raw = FileStore.read(storeFile) || ""
+            storeRawCache = raw
             if (raw) {
                 try {
                     data = JSON.parse(raw) || ({})
@@ -160,58 +222,76 @@ Item {
         const seed = Array.isArray(settings.reminders) ? settings.reminders : []
         const source = Array.isArray(data.reminders) ? data.reminders : seed
         reminders = source.map(normalize)
+        trash = (Array.isArray(data.trash) ? data.trash : []).map(normalizeTrashed)
         fired = (data.fired && typeof data.fired === "object" && !Array.isArray(data.fired)) ? data.fired : ({})
         snoozes = Array.isArray(data.snoozes) ? data.snoozes.filter(s => s && s.text && s.at) : []
-        pending = Array.isArray(data.pending) ? data.pending : []
-        if (!exists)
+        const needsMigration = data.unhandled === undefined && Array.isArray(data.pending)
+        unhandled = normalizeUnhandled(data.unhandled !== undefined ? data.unhandled : data.pending)
+        lastMinute = ""
+        lastDay = ""
+        if (!exists || needsMigration)
             saveStore()
     }
 
     function saveStore() {
-        if (!FileStore.write(storeFile, JSON.stringify({
+        const raw = JSON.stringify({
             reminders: reminders,
+            trash: trash,
             fired: fired,
             snoozes: snoozes,
-            pending: pending
-        }, null, 2)))
+            unhandled: unhandled
+        }, null, 2)
+        if (!FileStore.write(storeFile, raw)) {
             console.warn("Reminder: cannot write", storeFile)
+            return
+        }
+        storeRawCache = raw
     }
 
-    // Shared state across the widget instances on every screen.
+    // Shared state across widget instances; skip parse and reassignment when unchanged.
     function refreshShared() {
         if (!FileStore.exists(storeFile)) return
+        const raw = FileStore.read(storeFile) || ""
+        if (raw === storeRawCache) return
+        storeRawCache = raw
+        let data
         try {
-            const data = JSON.parse(FileStore.read(storeFile) || "{}") || ({})
-            if (data.fired && typeof data.fired === "object" && !Array.isArray(data.fired))
-                fired = data.fired
-            if (Array.isArray(data.snoozes))
-                snoozes = data.snoozes
-            if (Array.isArray(data.pending))
-                pending = data.pending
+            data = JSON.parse(raw) || ({})
         } catch (error) {
             console.warn("Reminder: cannot refresh shared state", error)
+            return
         }
+        if (data.fired && typeof data.fired === "object" && !Array.isArray(data.fired))
+            fired = data.fired
+        if (Array.isArray(data.snoozes))
+            snoozes = data.snoozes
+        if (data.unhandled !== undefined || Array.isArray(data.pending))
+            unhandled = normalizeUnhandled(data.unhandled !== undefined ? data.unhandled : data.pending)
     }
 
     function readSync(): var {
         if (!FileStore.exists(syncFile)) return null
+        const raw = FileStore.read(syncFile) || ""
+        if (raw === syncRawCache) return syncCache
+        syncRawCache = raw
         try {
-            return JSON.parse(FileStore.read(syncFile) || "null")
+            syncCache = JSON.parse(raw) || null
         } catch (error) {
             console.warn("Reminder: cannot read sync", error)
-            return null
+            syncCache = null
         }
+        return syncCache
     }
 
     function writeSync(batch: string, items: var, action: string) {
-        if (!FileStore.write(syncFile, JSON.stringify({
-            batch: batch,
-            items: items,
-            action: action,
-            ts: Date.now()
-        }))) {
+        const payload = { batch: batch, items: items, action: action, ts: Date.now() }
+        const raw = JSON.stringify(payload)
+        if (!FileStore.write(syncFile, raw)) {
             console.warn("Reminder: cannot write sync", syncFile)
+            return
         }
+        syncRawCache = raw
+        syncCache = payload
     }
 
     function showAlert() {
@@ -222,7 +302,7 @@ Item {
         if (settings.playSound)
             Notifier.playSound()
         if (settings.autoCloseSeconds > 0)
-            autoClose.start()
+            autoClose.restart()
     }
 
     function matches(entry: var, now: date): bool {
@@ -243,69 +323,124 @@ Item {
         }
     }
 
-    function check() {
-        refreshShared()
-
-        const sync = readSync()
-        if (sync) {
-            if (sync.batch && sync.batch !== seenBatch && !sync.action) {
-                seenBatch = sync.batch
-                seenAction = ""
-                alertItems = Array.isArray(sync.items) ? sync.items : []
-                showAlert()
+    // Called once per day: past fire keys and expired trash can never be useful again.
+    function pruneOldState(dayKey: string) {
+        let changed = false
+        for (const key of Object.keys(fired)) {
+            let date = ""
+            for (const part of key.split("|")) {
+                if (/^\d{4}-\d{2}-\d{2}$/.test(part)) {
+                    date = part
+                    break
+                }
             }
-            if (sync.action && sync.action !== seenAction) {
-                seenAction = sync.action
-                hideAlert()
+            if (date !== "" && date < dayKey) {
+                delete fired[key]
+                changed = true
             }
         }
-
-        const now = new Date()
-        const current = hhmm(now)
-        const dayKey = ymd(now)
-        const due = []
-        let changed = false
-
-        for (const entry of reminders) {
-            if (!entry.enabled || entry.time !== current || !matches(entry, now))
-                continue
-            const key = entry.id + "|" + dayKey + "|" + current
-            if (fired[key])
-                continue
-            fired[key] = true
-            if (entry.repeat === "once")
-                entry.enabled = false
-            due.push({ key: key, text: entry.text, time: current, source: entry.id, id: entry.id })
+        const kept = trash.filter(item => item.deletedAt > Date.now() - reminder.settings.trashDays * 86400000)
+        if (kept.length !== trash.length) {
+            trash = kept
             changed = true
         }
+        if (changed) saveStore()
+    }
 
-        const remaining = []
+    // True while a reminder or snooze is due within the next minute.
+    function isNearEvent(now: date): bool {
+        const ms = now.getTime()
         for (const item of snoozes) {
-            if (item.at <= now.getTime()) {
-                due.push({
-                    key: "snooze-" + item.id,
-                    text: item.text,
-                    time: hhmm(new Date(item.at)),
-                    source: item.source || "",
-                    id: item.source || ""
-                })
-                changed = true
-            } else {
-                remaining.push(item)
+            if (item.at >= ms && item.at - ms <= 60000) return true
+        }
+        const current = hhmm(now)
+        const nextMinute = hhmm(new Date(ms + 60000))
+        const dayKey = ymd(now)
+        for (const entry of reminders) {
+            if (!entry.enabled || !matches(entry, now)) continue
+            if (fired[entry.id + "|" + dayKey + "|" + entry.time]) continue
+            if (entry.time === current || entry.time === nextMinute) return true
+        }
+        return false
+    }
+
+    function check() {
+        // With one screen there is no peer instance, so shared files never change.
+        if (!soloInstance) refreshShared()
+
+        const now = new Date()
+        pollInterval = isNearEvent(now) ? 1000 : settings.checkInterval
+        const dayKey = ymd(now)
+        if (dayKey !== lastDay) {
+            lastDay = dayKey
+            pruneOldState(dayKey)
+        }
+
+        if (!soloInstance) {
+            const sync = readSync()
+            if (sync) {
+                if (sync.batch && sync.batch !== seenBatch && !sync.action) {
+                    seenBatch = sync.batch
+                    seenAction = ""
+                    alertItems = Array.isArray(sync.items) ? sync.items : []
+                    showAlert()
+                }
+                if (sync.action && sync.action !== seenAction) {
+                    seenAction = sync.action
+                    hideAlert()
+                }
             }
         }
-        snoozes = remaining
 
-        if (changed) {
-            reminders = reminders.slice()
+        const current = hhmm(now)
+        const minuteChanged = current !== lastMinute
+        lastMinute = current
+        const due = []
+        let remindersChanged = false
+
+        // Reminder times only need re-evaluation when the minute changes.
+        if (minuteChanged) {
+            for (const entry of reminders) {
+                if (!entry.enabled || entry.time !== current || !matches(entry, now))
+                    continue
+                const key = entry.id + "|" + dayKey + "|" + current
+                if (fired[key])
+                    continue
+                fired[key] = true
+                if (entry.repeat === "once")
+                    entry.enabled = false
+                due.push({ key: key, text: entry.text, time: current, source: entry.id, id: entry.id })
+                remindersChanged = true
+            }
+        }
+
+        let snoozesChanged = false
+        if (snoozes.length > 0) {
+            const remaining = []
+            for (const item of snoozes) {
+                if (item.at <= now.getTime()) {
+                    due.push({
+                        key: "snooze-" + item.id,
+                        text: item.text,
+                        time: hhmm(new Date(item.at)),
+                        source: item.source || "",
+                        id: item.source || ""
+                    })
+                    snoozesChanged = true
+                } else {
+                    remaining.push(item)
+                }
+            }
+            if (snoozesChanged) snoozes = remaining
+        }
+
+        if (due.length > 0)
+            addUnhandled(due.map(item => item.source || item.id || item.key))
+        if (remindersChanged || snoozesChanged || due.length > 0) {
+            if (remindersChanged) reminders = reminders.slice()
             saveStore()
         }
         if (due.length > 0) {
-            for (const item of due) {
-                if (!pending.some(p => p.key === item.key))
-                    pending.push(item)
-            }
-            saveStore()
             const batch = makeId()
             writeSync(batch, due, "")
             seenBatch = batch
@@ -321,7 +456,7 @@ Item {
         alertItems = []
     }
 
-    // Close the popup without acknowledging: the pending count stays.
+    // Close the popup without acknowledging: the flag stays.
     function hidePopup(broadcast: bool) {
         if (broadcast && seenBatch !== "" && alertItems.length > 0) {
             writeSync(seenBatch, alertItems, "hide")
@@ -330,15 +465,15 @@ Item {
         hideAlert()
     }
 
-    // Only an explicit acknowledgement removes entries from the pending count.
+    // Only an explicit acknowledgement clears the flags.
     function acknowledgeAlerts(broadcast: bool) {
         if (alertItems.length === 0) {
             hideAlert()
             return
         }
-        const keys = alertItems.map(item => item.key).filter(k => k)
-        if (keys.length > 0) {
-            pending = pending.filter(p => keys.indexOf(p.key) < 0)
+        const sources = alertItems.map(item => item.source || item.id).filter(s => s)
+        if (sources.length > 0) {
+            dropUnhandled(sources)
             saveStore()
         }
         if (broadcast && seenBatch !== "") {
@@ -346,6 +481,24 @@ Item {
             seenAction = "ack"
         }
         hideAlert()
+    }
+
+    // Drop only this reminder's count flag; popup and sync state are untouched.
+    function clearRecord(id: string) {
+        if (unhandled[id]) dropUnhandled([id])
+    }
+
+    // The check button also acknowledges the popup and other screens.
+    function acknowledgeEntry(id: string) {
+        clearRecord(id)
+        const cleared = alertItems.filter(item => item.source === id)
+        alertItems = alertItems.filter(item => item.source !== id)
+        saveStore()
+        if (cleared.length > 0) {
+            writeSync(seenBatch, cleared, "ack")
+            seenAction = "ack"
+        }
+        if (alertItems.length === 0) hideAlert()
     }
 
     function snoozeAlerts(broadcast: bool) {
@@ -405,6 +558,7 @@ Item {
         formVisible = false
         formError = ""
         editingIndex = -1
+        trashVisible = false
         draft = newDraft()
         placeManager()
         manager.open()
@@ -447,6 +601,7 @@ Item {
 
     function beginAdd() {
         editingIndex = -1
+        trashVisible = false
         draft = newDraft()
         formError = ""
         formVisible = true
@@ -499,20 +654,48 @@ Item {
         else
             reminders.push(entry)
         reminders = reminders.slice()
+        lastMinute = ""
+        clearRecord(entry.id)
         saveStore()
         formVisible = false
         formError = ""
     }
 
+    // X moves the reminder to the trash instead of deleting it permanently.
     function removeAt(index: int) {
         if (index < 0 || index >= reminders.length) return
+        const entry = Object.assign({}, reminders[index], { deletedAt: Date.now() })
+        trash.push(entry)
         reminders.splice(index, 1)
         reminders = reminders.slice()
+        trash = trash.slice()
+        clearRecord(entry.id)
         saveStore()
         if (editingIndex === index) {
             editingIndex = -1
             formVisible = false
         }
+    }
+
+    function restoreTrashAt(index: int) {
+        if (index < 0 || index >= trash.length) return
+        const entry = normalize(trash[index])
+        reminders.push(entry)
+        trash.splice(index, 1)
+        reminders = reminders.slice()
+        trash = trash.slice()
+        lastMinute = ""
+        clearRecord(entry.id)
+        saveStore()
+    }
+
+    function purgeTrashAt(index: int) {
+        if (index < 0 || index >= trash.length) return
+        const entry = trash[index]
+        trash.splice(index, 1)
+        trash = trash.slice()
+        clearRecord(entry.id)
+        saveStore()
     }
 
     function toggleAt(index: int) {
@@ -521,15 +704,9 @@ Item {
         entry.enabled = !entry.enabled
         reminders[index] = entry
         reminders = reminders.slice()
-        const cleared = pending.filter(p => p.source === entry.id)
-        if (cleared.length > 0) {
-            pending = pending.filter(p => p.source !== entry.id)
-            saveStore()
-            writeSync(seenBatch, cleared, "ack")
-            seenAction = "ack"
-        } else {
-            saveStore()
-        }
+        lastMinute = ""
+        clearRecord(entry.id)
+        saveStore()
     }
 
     Component.onCompleted: {
@@ -550,7 +727,7 @@ Item {
 
     Timer {
         id: tick
-        interval: reminder.settings.checkInterval
+        interval: reminder.pollInterval
         repeat: true
         running: true
         onTriggered: reminder.check()
@@ -560,6 +737,33 @@ Item {
         id: autoClose
         interval: reminder.settings.autoCloseSeconds * 1000
         onTriggered: reminder.hidePopup(true)
+    }
+
+    component PopupButton: Button {
+        id: popupButton
+        property string label: ""
+        property bool accent: false
+        signal triggered()
+
+        Layout.preferredHeight: 28
+        onClicked: popupButton.triggered()
+
+        contentItem: Text {
+            text: popupButton.label
+            color: popupButton.accent ? reminder.settings.textOnAccent : reminder.settings.popupTextColor
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            font: reminder.settings.popupFont
+        }
+
+        background: Rectangle {
+            radius: 5
+            color: popupButton.accent
+                ? (popupButton.down ? Qt.darker(reminder.settings.accentColor, 1.2) : reminder.settings.accentColor)
+                : reminder.settings.popupControlColor
+            border.width: popupButton.accent ? 0 : 1
+            border.color: reminder.settings.popupBorderColor
+        }
     }
 
     Row {
@@ -873,45 +1077,18 @@ Item {
                             Layout.fillWidth: true
                         }
 
-                        Button {
-                            id: cancelButton
-                            Layout.preferredHeight: 28
-                            text: "取消"
-                            onClicked: {
+                        PopupButton {
+                            label: "取消"
+                            onTriggered: {
                                 reminder.formVisible = false
                                 reminder.formError = ""
                             }
-                            contentItem: Text {
-                                text: cancelButton.text
-                                color: reminder.settings.popupTextColor
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
-                                font: reminder.settings.popupFont
-                            }
-                            background: Rectangle {
-                                radius: 5
-                                color: reminder.settings.popupControlColor
-                                border.width: 1
-                                border.color: reminder.settings.popupBorderColor
-                            }
                         }
 
-                        Button {
-                            id: saveButton
-                            Layout.preferredHeight: 28
-                            text: "保存"
-                            onClicked: reminder.saveDraft()
-                            contentItem: Text {
-                                text: saveButton.text
-                                color: reminder.settings.textOnAccent
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
-                                font: reminder.settings.popupFont
-                            }
-                            background: Rectangle {
-                                radius: 5
-                                color: saveButton.down ? Qt.darker(reminder.settings.accentColor, 1.2) : reminder.settings.accentColor
-                            }
+                        PopupButton {
+                            label: "保存"
+                            accent: true
+                            onTriggered: reminder.saveDraft()
                         }
                     }
                 }
@@ -920,12 +1097,13 @@ Item {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     clip: true
-                    contentHeight: listColumn.implicitHeight
+                    contentHeight: reminder.trashVisible ? trashColumn.implicitHeight : listColumn.implicitHeight
                     boundsBehavior: Flickable.StopAtBounds
                     ScrollBar.vertical: ScrollBar {}
 
                     Column {
                         id: listColumn
+                        visible: !reminder.trashVisible
                         width: parent.width
                         spacing: 6
 
@@ -991,6 +1169,27 @@ Item {
                                     }
 
                                     Text {
+                                        id: checkButton
+                                        visible: !!(reminder.unhandled && reminder.unhandled[modelData.id])
+                                        text: "\ue930"
+                                        color: reminder.settings.accentColor
+                                        font.family: reminder.settings.popupIconFont.family
+                                        font.pixelSize: 14
+
+                                        ToolTip.text: "消除提醒"
+                                        ToolTip.visible: checkMouse.containsMouse
+                                        ToolTip.delay: 400
+
+                                        MouseArea {
+                                            id: checkMouse
+                                            anchors.fill: parent
+                                            anchors.margins: -5
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: reminder.acknowledgeEntry(modelData.id)
+                                        }
+                                    }
+
+                                    Text {
                                         text: "\ue70f"
                                         color: reminder.settings.popupSecondaryTextColor
                                         font.family: reminder.settings.popupIconFont.family
@@ -1021,17 +1220,135 @@ Item {
                             }
                         }
                     }
+
+                    Column {
+                        id: trashColumn
+                        visible: reminder.trashVisible
+                        width: parent.width
+                        spacing: 6
+
+                        Text {
+                            visible: reminder.trash.length === 0
+                            width: trashColumn.width
+                            text: "回收站是空的。"
+                            color: reminder.settings.popupSecondaryTextColor
+                            font: reminder.settings.popupFont
+                            wrapMode: Text.Wrap
+                            horizontalAlignment: Text.AlignHCenter
+                        }
+
+                        Repeater {
+                            model: reminder.trash
+
+                            delegate: Rectangle {
+                                required property var modelData
+                                required property int index
+
+                                width: trashColumn.width
+                                height: trashRow.implicitHeight + 12
+                                radius: 6
+                                color: reminder.settings.popupCardColor
+                                border.width: 1
+                                border.color: reminder.settings.popupCardBorderColor
+
+                                RowLayout {
+                                    id: trashRow
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    anchors.leftMargin: 8
+                                    anchors.rightMargin: 8
+                                    spacing: 4
+
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 0
+
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: modelData.text
+                                            color: reminder.settings.popupTextColor
+                                            font: reminder.settings.popupFont
+                                            elide: Text.ElideRight
+                                        }
+
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: modelData.time + "  ·  " + reminder.repeatName(modelData.repeat)
+                                                + "  ·  删除于 " + reminder.trashDate(modelData.deletedAt)
+                                            color: reminder.settings.popupSecondaryTextColor
+                                            font: reminder.settings.popupSmallFont
+                                            elide: Text.ElideRight
+                                        }
+                                    }
+
+                                    Item {
+                                        Layout.preferredWidth: 44
+                                        Layout.preferredHeight: 26
+
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: "恢复"
+                                            color: reminder.settings.accentColor
+                                            font: reminder.settings.popupSmallFont
+                                        }
+
+                                        MouseArea {
+                                            id: restoreMouse
+                                            anchors.fill: parent
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: reminder.restoreTrashAt(index)
+                                        }
+
+                                        ToolTip.text: "恢复提醒"
+                                        ToolTip.visible: restoreMouse.containsMouse
+                                        ToolTip.delay: 400
+                                    }
+
+                                    Rectangle {
+                                        Layout.preferredWidth: 1
+                                        Layout.preferredHeight: 14
+                                        color: reminder.settings.dividerColor
+                                    }
+
+                                    Item {
+                                        Layout.preferredWidth: 26
+                                        Layout.preferredHeight: 26
+
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: "\ue711"
+                                            color: reminder.settings.badgeColor
+                                            font.family: reminder.settings.popupIconFont.family
+                                            font.pixelSize: 13
+                                        }
+
+                                        MouseArea {
+                                            id: purgeMouse
+                                            anchors.fill: parent
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: reminder.purgeTrashAt(index)
+                                        }
+
+                                        ToolTip.text: "彻底删除"
+                                        ToolTip.visible: purgeMouse.containsMouse
+                                        ToolTip.delay: 400
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 8
 
-                    Button {
-                        id: addButton
-                        Layout.preferredHeight: 28
-                        text: reminder.formVisible ? "返回列表" : "+ 添加提醒"
-                        onClicked: {
+                    PopupButton {
+                        label: reminder.formVisible ? "返回列表" : "+ 添加提醒"
+                        accent: true
+                        onTriggered: {
+                            reminder.trashVisible = false
                             if (reminder.formVisible) {
                                 reminder.formVisible = false
                                 reminder.formError = ""
@@ -1039,16 +1356,14 @@ Item {
                                 reminder.beginAdd()
                             }
                         }
-                        contentItem: Text {
-                            text: addButton.text
-                            color: reminder.settings.textOnAccent
-                            horizontalAlignment: Text.AlignHCenter
-                            verticalAlignment: Text.AlignVCenter
-                            font: reminder.settings.popupFont
-                        }
-                        background: Rectangle {
-                            radius: 5
-                            color: addButton.down ? Qt.darker(reminder.settings.accentColor, 1.2) : reminder.settings.accentColor
+                    }
+
+                    PopupButton {
+                        label: reminder.trashVisible ? "返回列表" : "回收站 (" + reminder.trashCount + ")"
+                        onTriggered: {
+                            reminder.formVisible = false
+                            reminder.formError = ""
+                            reminder.trashVisible = !reminder.trashVisible
                         }
                     }
 
@@ -1177,42 +1492,15 @@ Item {
                         Layout.fillWidth: true
                     }
 
-                    Button {
-                        id: snoozeButton
-                        Layout.preferredHeight: 28
-                        text: "稍后 " + reminder.settings.snoozeMinutes + " 分钟"
-                        onClicked: reminder.snoozeAlerts(true)
-                        contentItem: Text {
-                            text: snoozeButton.text
-                            color: reminder.settings.popupTextColor
-                            horizontalAlignment: Text.AlignHCenter
-                            verticalAlignment: Text.AlignVCenter
-                            font: reminder.settings.popupFont
-                        }
-                        background: Rectangle {
-                            radius: 5
-                            color: reminder.settings.popupControlColor
-                            border.width: 1
-                            border.color: reminder.settings.popupBorderColor
-                        }
+                    PopupButton {
+                        label: "稍后 " + reminder.settings.snoozeMinutes + " 分钟"
+                        onTriggered: reminder.snoozeAlerts(true)
                     }
 
-                    Button {
-                        id: okButton
-                        Layout.preferredHeight: 28
-                        text: "知道了"
-                        onClicked: reminder.acknowledgeAlerts(true)
-                        contentItem: Text {
-                            text: okButton.text
-                            color: reminder.settings.textOnAccent
-                            horizontalAlignment: Text.AlignHCenter
-                            verticalAlignment: Text.AlignVCenter
-                            font: reminder.settings.popupFont
-                        }
-                        background: Rectangle {
-                            radius: 5
-                            color: okButton.down ? Qt.darker(reminder.settings.accentColor, 1.2) : reminder.settings.accentColor
-                        }
+                    PopupButton {
+                        label: "知道了"
+                        accent: true
+                        onTriggered: reminder.acknowledgeAlerts(true)
                     }
                 }
             }

@@ -17,6 +17,8 @@ Item {
 
     component Settings: QtObject {
         property string apiKey: Environment.value("DEEPSEEK_API_KEY")
+        // 0 means manual refresh only; otherwise minutes between automatic refreshes.
+        property int refreshMinutes: 15
     }
 
     readonly property Settings settings: Settings {}
@@ -28,15 +30,14 @@ Item {
     }
 
     property var fieldOptions: [
-        { key: "total", label: "总余额" },
-        { key: "granted", label: "赠送余额" },
-        { key: "topped", label: "充值余额" },
-        { key: "currency", label: "币种" },
+        { key: "total", label: "总余额" }, { key: "granted", label: "赠送余额" },
+        { key: "topped", label: "充值余额" }, { key: "currency", label: "币种" },
         { key: "available", label: "账户可用状态" }
     ]
     property string fieldsCsv: ""
     property var fields: parseFields(fieldsCsv)
     property var selectedFields: []
+    property int selectedMinutes: 15
     property bool refreshing: false
 
     implicitWidth: label.implicitWidth
@@ -54,42 +55,33 @@ Item {
             const data = JSON.parse(FileStore.read(settingsFile) || "{}") || ({})
             fieldsCsv = String(data.fields || "")
             fields = parseFields(fieldsCsv)
+            const minutes = Number(data.refreshMinutes)
+            settings.refreshMinutes = Number.isFinite(minutes) && minutes >= 0 && minutes <= 1440 ? minutes : 15
         } catch (error) {
             console.warn("DeepSeekBalance: cannot read settings", error)
         }
     }
 
-    function saveFields(csv: string): bool {
-        return FileStore.write(settingsFile, JSON.stringify({ fields: csv }, null, 2) + "\n")
+    function saveFields(csv: string, minutes: int): bool {
+        return FileStore.write(settingsFile, JSON.stringify({
+            fields: csv,
+            refreshMinutes: minutes
+        }, null, 2) + "\n")
     }
 
     function balanceText(): string {
         const data = balance.data
-        if (!data)
-            return "🐋 --"
-        const infos = data.balance_infos
-        const info = infos && infos.length > 0 ? infos[0] : null
-        const symbol = info && info.currency === "USD" ? "$" : "¥"
-        const parts = []
-        for (const key of fields) {
-            switch (key) {
-            case "total":
-                if (info) parts.push(symbol + (info.total_balance || "--"))
-                break
-            case "granted":
-                if (info) parts.push("赠 " + symbol + (info.granted_balance || "--"))
-                break
-            case "topped":
-                if (info) parts.push("充 " + symbol + (info.topped_up_balance || "--"))
-                break
-            case "currency":
-                if (info) parts.push(info.currency || "--")
-                break
-            case "available":
-                parts.push(data.is_available ? "可用" : "不可用")
-                break
-            }
+        if (!data) return "🐋 --"
+        const info = data.balance_infos?.[0] || null
+        const symbol = info?.currency === "USD" ? "$" : "¥"
+        const values = {
+            total: info ? symbol + (info.total_balance || "--") : null,
+            granted: info ? "赠 " + symbol + (info.granted_balance || "--") : null,
+            topped: info ? "充 " + symbol + (info.topped_up_balance || "--") : null,
+            currency: info?.currency || "--",
+            available: data.is_available ? "可用" : "不可用"
         }
+        const parts = fields.map(key => values[key]).filter(Boolean)
         return "🐋 " + (parts.length > 0 ? parts.join(" · ") : "--")
     }
 
@@ -117,6 +109,7 @@ Item {
         }
         keyField.text = root.settings.apiKey
         selectedFields = root.fields.slice()
+        selectedMinutes = root.settings.refreshMinutes
         errorText.text = ""
         placePopup()
         settingsPopup.open()
@@ -133,29 +126,24 @@ Item {
     }
 
     function saveEnv(name: string, value: string): bool {
-        const lines = FileStore.read(root.envFile).split(/\r?\n/)
-        while (lines.length > 0 && lines[lines.length - 1].trim() === "")
-            lines.pop()
-        const pattern = new RegExp("^\\s*" + name + "\\s*=")
-        let found = false
-        for (let i = 0; i < lines.length; i++) {
-            if (pattern.test(lines[i])) {
-                lines[i] = name + "=" + value
-                found = true
-            }
-        }
-        if (!found)
-            lines.push(name + "=" + value)
-        return FileStore.write(root.envFile, lines.join("\n") + "\n")
+        const text = FileStore.read(root.envFile)
+        const line = name + "=" + value
+        const pattern = new RegExp("^\\s*" + name + "\\s*=.*$", "m")
+        const updated = pattern.test(text)
+            ? text.replace(pattern, line)
+            : text.replace(/\s*$/, "") + "\n" + line
+        return FileStore.write(root.envFile, updated.trimEnd() + "\n")
     }
 
     function refreshNow() {
+        if (refreshing) return
         if (root.settings.apiKey === "") {
             errorText.text = "请先配置 API Key"
             return
         }
         errorText.text = ""
         refreshing = true
+        refreshGuard.start()
         balance.run()
     }
 
@@ -167,11 +155,12 @@ Item {
         }
         const csv = fieldOptions.filter(option => selectedFields.indexOf(option.key) >= 0)
             .map(option => option.key).join(",")
-        if (!saveEnv("DEEPSEEK_API_KEY", key) || !saveFields(csv)) {
+        if (!saveEnv("DEEPSEEK_API_KEY", key) || !saveFields(csv, selectedMinutes)) {
             errorText.text = "保存失败，请检查文件权限"
             return
         }
         root.settings.apiKey = key
+        root.settings.refreshMinutes = selectedMinutes
         root.fieldsCsv = csv
         root.fields = parseFields(csv)
         settingsPopup.close()
@@ -185,11 +174,26 @@ Item {
     Connections {
         target: balance
         function onFinished(code) {
+            refreshGuard.stop()
             refreshing = false
         }
         function onFailed(message) {
+            refreshGuard.stop()
             refreshing = false
             errorText.text = "刷新失败：" + message
+        }
+    }
+
+    // Safety net in case a process start/finish signal is never delivered.
+    Timer {
+        id: refreshGuard
+        interval: 12000
+        repeat: false
+        onTriggered: {
+            if (root.refreshing) {
+                root.refreshing = false
+                errorText.text = "刷新超时，已停止等待"
+            }
         }
     }
 
@@ -198,12 +202,17 @@ Item {
         command: [
             "curl.exe",
             "-s",
+            "--connect-timeout",
+            "5",
+            "--max-time",
+            "10",
             "-H",
             `Authorization: Bearer ${root.settings.apiKey}`,
             "https://api.deepseek.com/user/balance"
         ]
         format: "json"
-        interval: 300000
+        // Manual-only mode uses a very long interval; run() still works on demand.
+        interval: root.settings.refreshMinutes > 0 ? root.settings.refreshMinutes * 60000 : 86400000
         timeout: 10000
         active: root.visible && root.settings.apiKey !== ""
     }
@@ -218,7 +227,6 @@ Item {
     MouseArea {
         id: labelArea
         anchors.fill: parent
-        hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
         onClicked: root.togglePopup()
     }
@@ -232,7 +240,7 @@ Item {
         theme: root.theme
         pinned: false
         width: 360
-        height: 370
+        height: 430
         font.pixelSize: 13
         backdropItem: surface
         enter: NumberAnimation {
@@ -266,6 +274,7 @@ Item {
 
         Connections {
             target: settingsPopup.window
+            enabled: settingsPopup.visible
             function onActiveChanged() {
                 if (!settingsPopup.window.active && settingsPopup.visible && settingsPopup.popupReady)
                     settingsPopup.hide()
@@ -334,6 +343,48 @@ Item {
                     font.family: root.theme.popup.font.family
                     font.pixelSize: 13
                     onAccepted: root.saveSettings()
+                    background: Rectangle {
+                        radius: 5
+                        color: root.theme.colors.control
+                        border.width: 1
+                        border.color: root.theme.colors.controlBorder
+                    }
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    text: "刷新间隔"
+                    color: root.theme.colors.textSecondary
+                    font.family: root.theme.popup.font.family
+                    font.pixelSize: 11
+                }
+
+                ComboBox {
+                    id: intervalBox
+                    Layout.fillWidth: true
+                    model: [
+                        { value: 0, label: "仅手动刷新（最省电）" },
+                        { value: 5, label: "5 分钟" },
+                        { value: 15, label: "15 分钟" },
+                        { value: 30, label: "30 分钟" },
+                        { value: 60, label: "60 分钟" }
+                    ]
+                    textRole: "label"
+                    currentIndex: {
+                        const values = [0, 5, 15, 30, 60]
+                        const index = values.indexOf(root.selectedMinutes)
+                        return index >= 0 ? index : 2
+                    }
+                    onActivated: index => root.selectedMinutes = [0, 5, 15, 30, 60][index]
+                    contentItem: Text {
+                        text: intervalBox.displayText
+                        color: root.theme.colors.text
+                        font.family: root.theme.popup.font.family
+                        font.pixelSize: 13
+                        verticalAlignment: Text.AlignVCenter
+                        leftPadding: 10
+                        elide: Text.ElideRight
+                    }
                     background: Rectangle {
                         radius: 5
                         color: root.theme.colors.control

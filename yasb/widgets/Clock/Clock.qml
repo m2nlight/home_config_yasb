@@ -129,16 +129,20 @@ Label {
         return lunarDayPrefixes[Math.floor(day / 10)] + lunarDayNames[day % 10]
     }
 
+    property string lunarCacheDate: ""
+    property string lunarCacheText: ""
+
     function lunarText(): string {
-        if (!settings.showLunar)
-            return ""
-        const parts = zones.format(timeZone, "yyyy-M-d", "C").split("-").map(Number)
+        if (!settings.showLunar) return ""
+        const key = zones.format(timeZone, "yyyy-M-d", "C")
+        if (lunarCacheDate === key) return lunarCacheText
+        lunarCacheDate = key
+        lunarCacheText = ""
+        const parts = key.split("-").map(Number)
         const year = parts[0]
-        if (year < 1900 || year > 2100)
-            return ""
+        if (year < 1900 || year > 2100) return ""
         let offset = (Date.UTC(year, parts[1] - 1, parts[2]) - Date.UTC(1900, 0, 31)) / 86400000
-        if (offset < 0)
-            return ""
+        if (offset < 0) return ""
 
         let i = 1900
         let temp = 0
@@ -182,21 +186,18 @@ Label {
 
         const month = i
         const day = offset + 1
-        return (isLeap ? "闰" : "") + lunarMonthNames[month - 1] + "月" + lunarChinaDay(day)
-    }
-
-    function nextTick(): int {
-        const time = new Date()
-        if (activeFormat.includes("s"))
-            return 1000 - time.getMilliseconds()
-        return 60000 - time.getSeconds() * 1000 - time.getMilliseconds()
+        lunarCacheText = (isLeap ? "闰" : "") + lunarMonthNames[month - 1] + "月" + lunarChinaDay(day)
+        return lunarCacheText
     }
 
     function refresh() {
         const formatted = zones.format(timeZone, activeFormat, settings.locale)
         const lunar = lunarText()
         text = lunar ? lunar + "  " + formatted : formatted
-        tick.interval = nextTick()
+        const time = new Date()
+        tick.interval = activeFormat.includes("s")
+            ? 1000 - time.getMilliseconds()
+            : 60000 - time.getSeconds() * 1000 - time.getMilliseconds()
         tick.restart()
     }
 
