@@ -7,6 +7,7 @@ import Yasb
 import Yasb.Bar
 import Yasb.Common
 import Yasb.Themes
+import "bus" as Bus
 
 // YASB v3 widget: Reminder
 // Click the bell on the bar to add/edit/delete reminders. They are saved to
@@ -99,25 +100,22 @@ Item {
     property var unhandled: ({})
     property var alertItems: []
     property bool trashVisible: false
-    property string seenBatch: ""
-    property string seenAction: ""
     property var draft: ({})
     property int editingIndex: -1
     property bool formVisible: false
     property string formError: ""
 
-    // Caches avoid re-parsing/reassigning state on every timer tick.
+    // Identifies this instance so it can ignore events it emitted itself.
+    readonly property string instanceId: makeId()
+    readonly property bool soloInstance: Qt.application.screens.length <= 1
+
+    // Cache avoids re-parsing/reassigning state on every timer tick.
     property string storeRawCache: ""
-    property string syncRawCache: ""
-    property var syncCache: null
     property string lastMinute: ""
     property string lastDay: ""
     property int pollInterval: 5000
 
     readonly property string storeFile: dataFolder.file("reminder.json")
-    readonly property string syncFile: dataFolder.file("sync.json")
-    // One bar per screen, so a single screen means no other instance to sync with.
-    readonly property bool soloInstance: Qt.application.screens.length <= 1
     readonly property int enabledCount: reminders.filter(r => r.enabled).length
     // One dot per user-defined reminder, no matter how many times it fired or was snoozed.
     readonly property int dueCount: Object.keys(reminder.unhandled || ({})).length
@@ -205,6 +203,16 @@ Item {
         unhandled = next
     }
 
+    function applyStoreData(data: var) {
+        const seed = Array.isArray(settings.reminders) ? settings.reminders : []
+        const source = Array.isArray(data.reminders) ? data.reminders : seed
+        reminders = source.map(normalize)
+        trash = (Array.isArray(data.trash) ? data.trash : []).map(normalizeTrashed)
+        fired = (data.fired && typeof data.fired === "object" && !Array.isArray(data.fired)) ? data.fired : ({})
+        snoozes = Array.isArray(data.snoozes) ? data.snoozes.filter(s => s && s.text && s.at) : []
+        unhandled = normalizeUnhandled(data.unhandled !== undefined ? data.unhandled : data.pending)
+    }
+
     function loadStore() {
         let data = ({})
         const exists = FileStore.exists(storeFile)
@@ -219,18 +227,28 @@ Item {
                 }
             }
         }
-        const seed = Array.isArray(settings.reminders) ? settings.reminders : []
-        const source = Array.isArray(data.reminders) ? data.reminders : seed
-        reminders = source.map(normalize)
-        trash = (Array.isArray(data.trash) ? data.trash : []).map(normalizeTrashed)
-        fired = (data.fired && typeof data.fired === "object" && !Array.isArray(data.fired)) ? data.fired : ({})
-        snoozes = Array.isArray(data.snoozes) ? data.snoozes.filter(s => s && s.text && s.at) : []
         const needsMigration = data.unhandled === undefined && Array.isArray(data.pending)
-        unhandled = normalizeUnhandled(data.unhandled !== undefined ? data.unhandled : data.pending)
+        applyStoreData(data)
         lastMinute = ""
         lastDay = ""
         if (!exists || needsMigration)
             saveStore()
+    }
+
+    // Another instance saved the user data file: reload every bound view.
+    function reloadStore() {
+        if (!FileStore.exists(storeFile)) return
+        const raw = FileStore.read(storeFile) || ""
+        if (raw === storeRawCache) return
+        storeRawCache = raw
+        let data
+        try {
+            data = JSON.parse(raw) || ({})
+        } catch (error) {
+            console.warn("Reminder: cannot reload store", error)
+            return
+        }
+        applyStoreData(data)
     }
 
     function saveStore() {
@@ -246,52 +264,19 @@ Item {
             return
         }
         storeRawCache = raw
+        if (!soloInstance)
+            Bus.ReminderBus.dataSaved(instanceId)
     }
 
-    // Shared state across widget instances; skip parse and reassignment when unchanged.
-    function refreshShared() {
-        if (!FileStore.exists(storeFile)) return
-        const raw = FileStore.read(storeFile) || ""
-        if (raw === storeRawCache) return
-        storeRawCache = raw
-        let data
-        try {
-            data = JSON.parse(raw) || ({})
-        } catch (error) {
-            console.warn("Reminder: cannot refresh shared state", error)
-            return
-        }
-        if (data.fired && typeof data.fired === "object" && !Array.isArray(data.fired))
-            fired = data.fired
-        if (Array.isArray(data.snoozes))
-            snoozes = data.snoozes
-        if (data.unhandled !== undefined || Array.isArray(data.pending))
-            unhandled = normalizeUnhandled(data.unhandled !== undefined ? data.unhandled : data.pending)
+    // In-process broadcasts; no disk IO, delivered to every other instance.
+    function broadcastAlert(items: var) {
+        if (!soloInstance)
+            Bus.ReminderBus.alertFired(items, instanceId)
     }
 
-    function readSync(): var {
-        if (!FileStore.exists(syncFile)) return null
-        const raw = FileStore.read(syncFile) || ""
-        if (raw === syncRawCache) return syncCache
-        syncRawCache = raw
-        try {
-            syncCache = JSON.parse(raw) || null
-        } catch (error) {
-            console.warn("Reminder: cannot read sync", error)
-            syncCache = null
-        }
-        return syncCache
-    }
-
-    function writeSync(batch: string, items: var, action: string) {
-        const payload = { batch: batch, items: items, action: action, ts: Date.now() }
-        const raw = JSON.stringify(payload)
-        if (!FileStore.write(syncFile, raw)) {
-            console.warn("Reminder: cannot write sync", syncFile)
-            return
-        }
-        syncRawCache = raw
-        syncCache = payload
+    function broadcastDismiss(mode: string, ids: var) {
+        if (!soloInstance)
+            Bus.ReminderBus.alertDismissed(mode, ids, instanceId)
     }
 
     function showAlert() {
@@ -365,31 +350,12 @@ Item {
     }
 
     function check() {
-        // With one screen there is no peer instance, so shared files never change.
-        if (!soloInstance) refreshShared()
-
         const now = new Date()
         pollInterval = isNearEvent(now) ? 1000 : settings.checkInterval
         const dayKey = ymd(now)
         if (dayKey !== lastDay) {
             lastDay = dayKey
             pruneOldState(dayKey)
-        }
-
-        if (!soloInstance) {
-            const sync = readSync()
-            if (sync) {
-                if (sync.batch && sync.batch !== seenBatch && !sync.action) {
-                    seenBatch = sync.batch
-                    seenAction = ""
-                    alertItems = Array.isArray(sync.items) ? sync.items : []
-                    showAlert()
-                }
-                if (sync.action && sync.action !== seenAction) {
-                    seenAction = sync.action
-                    hideAlert()
-                }
-            }
         }
 
         const current = hhmm(now)
@@ -441,10 +407,7 @@ Item {
             saveStore()
         }
         if (due.length > 0) {
-            const batch = makeId()
-            writeSync(batch, due, "")
-            seenBatch = batch
-            seenAction = ""
+            broadcastAlert(due)
             alertItems = due
             showAlert()
         }
@@ -458,10 +421,8 @@ Item {
 
     // Close the popup without acknowledging: the flag stays.
     function hidePopup(broadcast: bool) {
-        if (broadcast && seenBatch !== "" && alertItems.length > 0) {
-            writeSync(seenBatch, alertItems, "hide")
-            seenAction = "hide"
-        }
+        if (broadcast && alertItems.length > 0)
+            broadcastDismiss("hide", [])
         hideAlert()
     }
 
@@ -476,10 +437,8 @@ Item {
             dropUnhandled(sources)
             saveStore()
         }
-        if (broadcast && seenBatch !== "") {
-            writeSync(seenBatch, alertItems, "ack")
-            seenAction = "ack"
-        }
+        if (broadcast)
+            broadcastDismiss("ack", [])
         hideAlert()
     }
 
@@ -491,13 +450,12 @@ Item {
     // The check button also acknowledges the popup and other screens.
     function acknowledgeEntry(id: string) {
         clearRecord(id)
-        const cleared = alertItems.filter(item => item.source === id)
-        alertItems = alertItems.filter(item => item.source !== id)
+        const remaining = alertItems.filter(item => (item.source || item.id) !== id)
+        const changed = remaining.length !== alertItems.length
+        alertItems = remaining
         saveStore()
-        if (cleared.length > 0) {
-            writeSync(seenBatch, cleared, "ack")
-            seenAction = "ack"
-        }
+        if (changed)
+            broadcastDismiss("entry", [id])
         if (alertItems.length === 0) hideAlert()
     }
 
@@ -512,10 +470,8 @@ Item {
             })
         }
         saveStore()
-        if (broadcast && seenBatch !== "") {
-            writeSync(seenBatch, alertItems, "hide")
-            seenAction = "hide"
-        }
+        if (broadcast)
+            broadcastDismiss("hide", [])
         hideAlert()
     }
 
@@ -709,13 +665,38 @@ Item {
         saveStore()
     }
 
+    Connections {
+        target: Bus.ReminderBus
+        enabled: !reminder.soloInstance
+
+        function onDataSaved(source) {
+            if (source !== reminder.instanceId)
+                reminder.reloadStore()
+        }
+
+        function onAlertFired(items, source) {
+            if (source === reminder.instanceId) return
+            reminder.alertItems = Array.isArray(items) ? items : []
+            reminder.showAlert()
+        }
+
+        function onAlertDismissed(mode, ids, source) {
+            if (source === reminder.instanceId) return
+            if (mode === "entry") {
+                const remaining = reminder.alertItems.filter(
+                    item => ids.indexOf(item.source || item.id) < 0)
+                if (remaining.length !== reminder.alertItems.length) {
+                    reminder.alertItems = remaining
+                    if (remaining.length === 0) reminder.hideAlert()
+                }
+            } else {
+                reminder.hideAlert()
+            }
+        }
+    }
+
     Component.onCompleted: {
         loadStore()
-        const sync = readSync()
-        if (sync) {
-            seenAction = sync.action || ""
-            seenBatch = seenAction === "" ? "" : (sync.batch || "")
-        }
         check()
     }
 
@@ -736,7 +717,8 @@ Item {
     Timer {
         id: autoClose
         interval: reminder.settings.autoCloseSeconds * 1000
-        onTriggered: reminder.hidePopup(true)
+        // Each instance has its own identical timer; no need to notify peers.
+        onTriggered: reminder.hidePopup(false)
     }
 
     component PopupButton: Button {

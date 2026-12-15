@@ -24,6 +24,8 @@ Item {
     readonly property Settings settings: Settings {}
     readonly property string envFile: FileStore.resolve(".env") || "%USERPROFILE%\\.config\\yasb\\.env"
     readonly property string settingsFile: dataFolder.file("settings.json")
+    // .env is read once at startup; later saves update this cache, never re-read the file.
+    property string envCache: ""
 
     DataFolder {
         id: dataFolder
@@ -126,21 +128,20 @@ Item {
     }
 
     function saveEnv(name: string, value: string): bool {
-        const text = FileStore.read(root.envFile)
         const line = name + "=" + value
         const pattern = new RegExp("^\\s*" + name + "\\s*=.*$", "m")
-        const updated = pattern.test(text)
-            ? text.replace(pattern, line)
-            : text.replace(/\s*$/, "") + "\n" + line
-        return FileStore.write(root.envFile, updated.trimEnd() + "\n")
+        const updated = pattern.test(envCache)
+            ? envCache.replace(pattern, line)
+            : envCache.replace(/\s*$/, "") + "\n" + line
+        const raw = updated.trimEnd() + "\n"
+        if (!FileStore.write(root.envFile, raw)) return false
+        envCache = raw
+        return true
     }
 
     function refreshNow() {
         if (refreshing) return
-        if (root.settings.apiKey === "") {
-            errorText.text = "请先配置 API Key"
-            return
-        }
+        if (root.settings.apiKey === "") return
         errorText.text = ""
         refreshing = true
         refreshGuard.start()
@@ -167,7 +168,10 @@ Item {
         refreshNow()
     }
 
-    Component.onCompleted: loadSettings()
+    Component.onCompleted: {
+        envCache = FileStore.read(root.envFile) || ""
+        loadSettings()
+    }
 
     Component.onDestruction: settingsPopup.hide()
 
