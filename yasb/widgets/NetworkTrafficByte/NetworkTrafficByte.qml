@@ -9,7 +9,7 @@ import Yasb.Common
 import Yasb.Themes
 
 Item {
-    id: networkTraffic
+    id: networkTrafficByte
 
     component PopupIcons: QtObject {
         property string refresh
@@ -130,7 +130,7 @@ Item {
     required property BarBase bar
     readonly property Theme theme: bar.theme
     readonly property Settings settings: Settings {
-        theme: networkTraffic.theme
+        theme: networkTrafficByte.theme
     }
 
     property bool showAlternate: false
@@ -208,7 +208,7 @@ Item {
 
     function placePopup() {
         const start = mapToGlobal(0, 0)
-        const screen = networkTraffic.Screen
+        const screen = networkTrafficByte.Screen
         let px
         let py
         switch (edge) {
@@ -256,22 +256,22 @@ Item {
     NetworkTrafficMonitor {
         id: monitor
         objectName: "monitor"
-        interfaceName: networkTraffic.settings.interfaceName
-        updateInterval: networkTraffic.settings.updateInterval
+        interfaceName: networkTrafficByte.settings.interfaceName
+        updateInterval: networkTrafficByte.settings.updateInterval
     }
 
-    Hotkey { keys: networkTraffic.settings.hotkey; onActivated: networkTraffic.togglePopup() }
-    Hotkey { keys: networkTraffic.settings.alternateHotkey; onActivated: networkTraffic.showAlternate = !networkTraffic.showAlternate }
-    Hotkey { keys: networkTraffic.settings.resetHotkey; onActivated: monitor.reset() }
+    Hotkey { keys: networkTrafficByte.settings.hotkey; onActivated: networkTrafficByte.togglePopup() }
+    Hotkey { keys: networkTrafficByte.settings.alternateHotkey; onActivated: networkTrafficByte.showAlternate = !networkTrafficByte.showAlternate }
+    Hotkey { keys: networkTrafficByte.settings.resetHotkey; onActivated: monitor.reset() }
 
     Connections {
-        target: networkTraffic.Window.window
+        target: networkTrafficByte.Window.window
         function onVisibleChanged() {
-            if (!networkTraffic.Window.window?.visible)
+            if (!networkTrafficByte.Window.window?.visible)
                 popup.hide()
         }
-        function onXChanged() { if (popup.visible && !popup.pinned) networkTraffic.placePopup() }
-        function onYChanged() { if (popup.visible && !popup.pinned) networkTraffic.placePopup() }
+        function onXChanged() { if (popup.visible && !popup.pinned) networkTrafficByte.placePopup() }
+        function onYChanged() { if (popup.visible && !popup.pinned) networkTrafficByte.placePopup() }
     }
 
     Row {
@@ -281,26 +281,26 @@ Item {
 
         Text {
             anchors.verticalCenter: parent.verticalCenter
-            visible: networkTraffic.settings.icon !== ""
-            text: networkTraffic.settings.icon
-            color: networkTraffic.settings.textColor
-            font.family: networkTraffic.settings.iconFont.family
-            font.weight: networkTraffic.settings.iconFont.weight
-            font.variableAxes: networkTraffic.settings.iconFont.variableAxes
-            font.pixelSize: networkTraffic.settings.iconSize
+            visible: networkTrafficByte.settings.icon !== ""
+            text: networkTrafficByte.settings.icon
+            color: networkTrafficByte.settings.textColor
+            font.family: networkTrafficByte.settings.iconFont.family
+            font.weight: networkTrafficByte.settings.iconFont.weight
+            font.variableAxes: networkTrafficByte.settings.iconFont.variableAxes
+            font.pixelSize: networkTrafficByte.settings.iconSize
         }
         Label {
             id: labelText
             objectName: "label"
             anchors.verticalCenter: parent.verticalCenter
             visible: text !== ""
-            width: networkTraffic.settings.labelWidth > 0 ? networkTraffic.settings.labelWidth : implicitWidth
-            text: networkTraffic.text
+            width: networkTrafficByte.settings.labelWidth > 0 ? networkTrafficByte.settings.labelWidth : implicitWidth
+            text: networkTrafficByte.text
             textFormat: Text.PlainText
-            horizontalAlignment: networkTraffic.settings.labelAlignment
+            horizontalAlignment: networkTrafficByte.settings.labelAlignment
             elide: Text.ElideRight
-            color: networkTraffic.settings.textColor
-            font: networkTraffic.settings.font
+            color: networkTrafficByte.settings.textColor
+            font: networkTrafficByte.settings.font
         }
     }
 
@@ -312,20 +312,20 @@ Item {
         cursorShape: Qt.PointingHandCursor
         onClicked: event => {
             if (event.button === Qt.LeftButton)
-                networkTraffic.togglePopup()
+                networkTrafficByte.togglePopup()
             else
-                networkTraffic.showAlternate = !networkTraffic.showAlternate
+                networkTrafficByte.showAlternate = !networkTrafficByte.showAlternate
         }
     }
 
     ToolTip {
         objectName: "tooltip"
         popupType: Popup.Window
-        visible: networkTraffic.settings.tooltip && mouse.containsMouse && !popup.visible
+        visible: networkTrafficByte.settings.tooltip && mouse.containsMouse && !popup.visible
         delay: 400
         text: monitor.error || qsTr("Upload: %1\nDownload: %2")
-            .arg(networkTraffic.speed(monitor.data.uploadRate, 0)).arg(networkTraffic.speed(monitor.data.downloadRate, 0))
-        y: networkTraffic.edge === "bottom" ? -implicitHeight - 6 : networkTraffic.height + 6
+            .arg(networkTrafficByte.speed(monitor.data.uploadRate, 0)).arg(networkTrafficByte.speed(monitor.data.downloadRate, 0))
+        y: networkTrafficByte.edge === "bottom" ? -implicitHeight - 6 : networkTrafficByte.height + 6
     }
 
     BackdropPopup {
@@ -333,14 +333,14 @@ Item {
         objectName: "menu"
         property real reveal: 0
         title: qsTr("Network Traffic")
-        width: Math.max(324, networkTraffic.settings.popupWidth)
+        width: Math.max(324, networkTrafficByte.settings.popupWidth)
         height: panel.implicitHeight
-        anchor: networkTraffic
-        font: networkTraffic.settings.popupFont
-        theme: networkTraffic.theme
+        anchor: networkTrafficByte
+        font: networkTrafficByte.settings.popupFont
+        theme: networkTrafficByte.theme
         backdropItem: panel
-        enter: NumberAnimation { target: popup; property: "reveal"; to: 1; duration: networkTraffic.settings.popupOpenDuration; easing.type: Easing.OutCubic }
-        exit: NumberAnimation { target: popup; property: "reveal"; to: 0; duration: networkTraffic.settings.popupCloseDuration; easing.type: Easing.InCubic }
+        enter: NumberAnimation { target: popup; property: "reveal"; to: 1; duration: networkTrafficByte.settings.popupOpenDuration; easing.type: Easing.OutCubic }
+        exit: NumberAnimation { target: popup; property: "reveal"; to: 0; duration: networkTrafficByte.settings.popupCloseDuration; easing.type: Easing.InCubic }
         onVisibleChanged: {
             if (!visible) {
                 reveal = 0
@@ -355,13 +355,13 @@ Item {
             anchors.fill: parent
             opacity: popup.reveal
             scale: 0.85 + popup.reveal * 0.15
-            transformOrigin: networkTraffic.edge === "bottom" ? Item.Bottom : networkTraffic.edge === "left" ? Item.Left
-                : networkTraffic.edge === "right" ? Item.Right : Item.Top
+            transformOrigin: networkTrafficByte.edge === "bottom" ? Item.Bottom : networkTrafficByte.edge === "left" ? Item.Left
+                : networkTrafficByte.edge === "right" ? Item.Right : Item.Top
 
             property int period: 1
             property int hoveredIndex: -1
-            readonly property string downloadText: networkTraffic.speed(monitor.data.downloadRate, 0)
-            readonly property string uploadText: networkTraffic.speed(monitor.data.uploadRate, 0)
+            readonly property string downloadText: networkTrafficByte.speed(monitor.data.downloadRate, 0)
+            readonly property string uploadText: networkTrafficByte.speed(monitor.data.uploadRate, 0)
 
             readonly property bool hasHistory: monitor.data.connected && !monitor.history.loading && points.length > 0
             readonly property var points: {
@@ -383,10 +383,10 @@ Item {
             }
 
             implicitHeight: body.y + body.implicitHeight + 12 + footer.height + 1
-            color: networkTraffic.settings.popupColor
-            radius: networkTraffic.settings.popupRadius
+            color: networkTrafficByte.settings.popupColor
+            radius: networkTrafficByte.settings.popupRadius
             border.width: 1
-            border.color: networkTraffic.settings.popupBorderColor
+            border.color: networkTrafficByte.settings.popupBorderColor
 
             function size(bytes: real): string {
                 const units = ["B", "KB", "MB", "GB", "TB"]
@@ -414,17 +414,17 @@ Item {
                 ToolTip.delay: 400
                 contentItem: Text {
                     text: action.glyph
-                    color: networkTraffic.settings.popupTextColor
+                    color: networkTrafficByte.settings.popupTextColor
                     opacity: action.checked ? 1 : 0.6
-                    font.family: networkTraffic.settings.popupIconFont.family
-                    font.weight: networkTraffic.settings.popupIconFont.weight
-                    font.variableAxes: networkTraffic.settings.popupIconFont.variableAxes
-                    font.pixelSize: networkTraffic.settings.popupIconSize
+                    font.family: networkTrafficByte.settings.popupIconFont.family
+                    font.weight: networkTrafficByte.settings.popupIconFont.weight
+                    font.variableAxes: networkTrafficByte.settings.popupIconFont.variableAxes
+                    font.pixelSize: networkTrafficByte.settings.popupIconSize
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
                 }
                 background: Rectangle {
-                    color: action.hovered ? networkTraffic.settings.popupHoverColor : "transparent"
+                    color: action.hovered ? networkTrafficByte.settings.popupHoverColor : "transparent"
                     radius: 4
                 }
             }
@@ -441,8 +441,8 @@ Item {
                     Text {
                         Layout.fillWidth: true
                         text: "Network traffic"
-                        font: networkTraffic.settings.popupTitleFont
-                        color: networkTraffic.settings.popupTextColor
+                        font: networkTrafficByte.settings.popupTitleFont
+                        color: networkTrafficByte.settings.popupTextColor
                         MouseArea {
                             property point grab
                             anchors.fill: parent
@@ -460,12 +460,12 @@ Item {
                         }
                     }
                     IconButton {
-                        glyph: networkTraffic.settings.popupIcons.refresh
+                        glyph: networkTrafficByte.settings.popupIcons.refresh
                         description: "Refresh usage history"
                         onClicked: monitor.refresh()
                     }
                     IconButton {
-                        glyph: popup.pinned ? networkTraffic.settings.popupIcons.unpin : networkTraffic.settings.popupIcons.pin
+                        glyph: popup.pinned ? networkTrafficByte.settings.popupIcons.unpin : networkTrafficByte.settings.popupIcons.pin
                         description: popup.pinned ? "Unpin popup" : "Pin popup"
                         checkable: true
                         checked: popup.pinned
@@ -479,27 +479,27 @@ Item {
                     Layout.rightMargin: -16
                     Layout.topMargin: 10
                     implicitHeight: 1
-                    color: networkTraffic.settings.popupDividerColor
+                    color: networkTrafficByte.settings.popupDividerColor
                 }
 
                 RowLayout {
                     Layout.fillWidth: true
                     Layout.topMargin: 8
-                    visible: networkTraffic.settings.showInterfaceName || networkTraffic.settings.showInternetInfo
+                    visible: networkTrafficByte.settings.showInterfaceName || networkTrafficByte.settings.showInternetInfo
                     spacing: 10
                     Rectangle {
                         implicitWidth: 36; implicitHeight: 36
                         radius: 7
-                        color: Qt.alpha(networkTraffic.settings.popupTextColor, 0.045)
+                        color: Qt.alpha(networkTrafficByte.settings.popupTextColor, 0.045)
                         Text {
                             anchors.centerIn: parent
-                            text: monitor.data.isWifi ? networkTraffic.settings.popupIcons.wifi : networkTraffic.settings.popupIcons.ethernet
-                            color: networkTraffic.settings.popupTextColor
+                            text: monitor.data.isWifi ? networkTrafficByte.settings.popupIcons.wifi : networkTrafficByte.settings.popupIcons.ethernet
+                            color: networkTrafficByte.settings.popupTextColor
                             opacity: monitor.data.connected ? 0.85 : 0.4
-                            font.family: networkTraffic.settings.popupIconFont.family
-                            font.weight: networkTraffic.settings.popupIconFont.weight
-                            font.variableAxes: networkTraffic.settings.popupIconFont.variableAxes
-                            font.pixelSize: networkTraffic.settings.connectionIconSize
+                            font.family: networkTrafficByte.settings.popupIconFont.family
+                            font.weight: networkTrafficByte.settings.popupIconFont.weight
+                            font.variableAxes: networkTrafficByte.settings.popupIconFont.variableAxes
+                            font.pixelSize: networkTrafficByte.settings.connectionIconSize
                         }
                     }
                     ColumnLayout {
@@ -507,15 +507,15 @@ Item {
                         spacing: 4
                         Text {
                             Layout.fillWidth: true
-                            visible: networkTraffic.settings.showInterfaceName
+                            visible: networkTrafficByte.settings.showInterfaceName
                             text: monitor.data.connected ? monitor.data.profileName : monitor.loading ? qsTr("Connecting...") : qsTr("Not connected")
-                            color: networkTraffic.settings.popupTextColor
+                            color: networkTrafficByte.settings.popupTextColor
                             elide: Text.ElideRight
-                            font: networkTraffic.settings.popupStrongFont
+                            font: networkTrafficByte.settings.popupStrongFont
                         }
                         RowLayout {
                             Layout.fillWidth: true
-                            visible: networkTraffic.settings.showInternetInfo
+                            visible: networkTrafficByte.settings.showInternetInfo
                             spacing: 4
 
                             Text {
@@ -527,8 +527,8 @@ Item {
                                 text: monitor.error || (monitor.data.connected
                                     ? [monitor.data.adapterName, monitor.data.ipAddress].filter(Boolean).join(" · ") + " ·"
                                     : monitor.loading ? qsTr("Reading network status...") : qsTr("No active network profile"))
-                                color: networkTraffic.settings.popupSecondaryTextColor
-                                font: networkTraffic.settings.popupFont
+                                color: networkTrafficByte.settings.popupSecondaryTextColor
+                                font: networkTrafficByte.settings.popupFont
                             }
 
                             Text {
@@ -536,8 +536,8 @@ Item {
                                 visible: monitor.data.connected && !monitor.error
                                 text: monitor.data.internetAvailable === true
                                     ? qsTr("Internet") : monitor.data.internetAvailable === false ? qsTr("No internet") : qsTr("Unknown")
-                                color: monitor.data.internetAvailable === true ? networkTraffic.settings.internetColor : networkTraffic.settings.popupSecondaryTextColor
-                                font: networkTraffic.settings.popupFont
+                                color: monitor.data.internetAvailable === true ? networkTrafficByte.settings.internetColor : networkTrafficByte.settings.popupSecondaryTextColor
+                                font: networkTrafficByte.settings.popupFont
                             }
 
                             Item { Layout.fillWidth: true }
@@ -560,21 +560,21 @@ Item {
                             Layout.fillWidth: true
                             implicitHeight: 70
                             radius: 6
-                            color: Qt.alpha(networkTraffic.settings.popupTextColor, 0.035)
+                            color: Qt.alpha(networkTrafficByte.settings.popupTextColor, 0.035)
                             Column {
                                 anchors.fill: parent; anchors.margins: 12
                                 spacing: 7
                                 Text {
                                     text: rate.modelData.title
-                                    color: networkTraffic.settings.popupTertiaryTextColor
-                                    font: networkTraffic.settings.popupFont
+                                    color: networkTrafficByte.settings.popupTertiaryTextColor
+                                    font: networkTrafficByte.settings.popupFont
                                 }
                                 Text {
                                     width: parent.width
                                     elide: Text.ElideRight
                                     text: monitor.data.connected ? rate.modelData.value : "—"
-                                    color: networkTraffic.settings.popupTextColor
-                                    font: networkTraffic.settings.rateFont
+                                    color: networkTrafficByte.settings.popupTextColor
+                                    font: networkTrafficByte.settings.rateFont
                                 }
                             }
                         }
@@ -588,28 +588,28 @@ Item {
                     Text {
                         Layout.fillWidth: true
                         text: "This session"
-                        color: networkTraffic.settings.popupSecondaryTextColor
-                        font: networkTraffic.settings.popupFont
+                        color: networkTrafficByte.settings.popupSecondaryTextColor
+                        font: networkTrafficByte.settings.popupFont
                         ToolTip.visible: sessionHover.hovered
                         ToolTip.text: "Traffic measured while YASB is running"
                         HoverHandler { id: sessionHover }
                     }
                     Text {
                         text: monitor.data.connected ? `↑ ${panel.size(monitor.data.sessionUploaded)}` : "—"
-                        color: networkTraffic.settings.popupTextColor
-                        font: networkTraffic.settings.popupFont
+                        color: networkTrafficByte.settings.popupTextColor
+                        font: networkTrafficByte.settings.popupFont
                     }
                     Text {
                         Layout.leftMargin: 4
                         text: monitor.data.connected ? `↓ ${panel.size(monitor.data.sessionDownloaded)}` : "—"
-                        color: networkTraffic.settings.popupTextColor
-                        font: networkTraffic.settings.popupFont
+                        color: networkTrafficByte.settings.popupTextColor
+                        font: networkTrafficByte.settings.popupFont
                     }
                     Text {
                         Layout.leftMargin: 4
-                        text: monitor.data.connected ? networkTraffic.duration(monitor.data.sessionSeconds) : "—"
-                        color: networkTraffic.settings.popupSecondaryTextColor
-                        font: networkTraffic.settings.popupSmallFont
+                        text: monitor.data.connected ? networkTrafficByte.duration(monitor.data.sessionSeconds) : "—"
+                        color: networkTrafficByte.settings.popupSecondaryTextColor
+                        font: networkTrafficByte.settings.popupSmallFont
                     }
                 }
 
@@ -618,7 +618,7 @@ Item {
                     Layout.topMargin: 17
                     Layout.bottomMargin: 15
                     implicitHeight: 1
-                    color: networkTraffic.settings.popupDividerColor
+                    color: networkTrafficByte.settings.popupDividerColor
                 }
 
                 RowLayout {
@@ -627,14 +627,14 @@ Item {
                     Text {
                         Layout.fillWidth: true
                         text: "Usage history"
-                        color: networkTraffic.settings.popupTextColor
-                        font: networkTraffic.settings.popupStrongFont
+                        color: networkTrafficByte.settings.popupTextColor
+                        font: networkTrafficByte.settings.popupStrongFont
                     }
                     Rectangle {
                         implicitWidth: tabs.implicitWidth + 4
                         implicitHeight: 28
                         radius: 5
-                        color: Qt.alpha(networkTraffic.settings.popupTextColor, 0.04)
+                        color: Qt.alpha(networkTrafficByte.settings.popupTextColor, 0.04)
                         Row {
                             id: tabs
                             x: 2; y: 2
@@ -653,15 +653,15 @@ Item {
                                     onClicked: panel.period = index
                                     background: Rectangle {
                                         radius: 4
-                                        color: tab.checked ? networkTraffic.settings.tabColor
-                                            : tab.hovered ? networkTraffic.settings.popupHoverColor : "transparent"
-                                        border.width: tab.checked && !networkTraffic.dark ? 1 : 0
-                                        border.color: networkTraffic.settings.tabBorderColor
+                                        color: tab.checked ? networkTrafficByte.settings.tabColor
+                                            : tab.hovered ? networkTrafficByte.settings.popupHoverColor : "transparent"
+                                        border.width: tab.checked && !networkTrafficByte.dark ? 1 : 0
+                                        border.color: networkTrafficByte.settings.tabBorderColor
                                     }
                                     contentItem: Text {
                                         text: tab.modelData
-                                        color: tab.checked ? networkTraffic.settings.popupTextColor : networkTraffic.settings.popupSecondaryTextColor
-                                        font: networkTraffic.settings.popupSmallFont
+                                        color: tab.checked ? networkTrafficByte.settings.popupTextColor : networkTrafficByte.settings.popupSecondaryTextColor
+                                        font: networkTrafficByte.settings.popupSmallFont
                                         horizontalAlignment: Text.AlignHCenter
                                         verticalAlignment: Text.AlignVCenter
                                     }
@@ -680,21 +680,21 @@ Item {
                         spacing: 4
                         Text {
                             text: panel.hasHistory ? panel.size(panel.totalDown + panel.totalUp) : "—"
-                            color: networkTraffic.settings.popupTextColor
-                            font: networkTraffic.settings.totalFont
+                            color: networkTrafficByte.settings.popupTextColor
+                            font: networkTrafficByte.settings.totalFont
                         }
                         Text {
                             text: panel.period === 0 ? "Total today" : `Total over ${panel.period === 1 ? 7 : 30} days`
-                            color: networkTraffic.settings.popupSecondaryTextColor
-                            font: networkTraffic.settings.popupSmallFont
+                            color: networkTrafficByte.settings.popupSecondaryTextColor
+                            font: networkTrafficByte.settings.popupSmallFont
                         }
                     }
                     Column {
                         spacing: 6
                         Repeater {
                             model: [
-                                {label:"Upload", value:panel.totalUp, color:networkTraffic.settings.upColor},
-                                {label:"Download", value:panel.totalDown, color:networkTraffic.settings.downColor}
+                                {label:"Upload", value:panel.totalUp, color:networkTrafficByte.settings.upColor},
+                                {label:"Download", value:panel.totalDown, color:networkTrafficByte.settings.downColor}
                             ]
                             delegate: Row {
                                 id: legend
@@ -708,15 +708,15 @@ Item {
                                 Text {
                                     width: 61
                                     text: legend.modelData.label
-                                    color: networkTraffic.settings.popupSecondaryTextColor
-                                    font: networkTraffic.settings.popupSmallFont
+                                    color: networkTrafficByte.settings.popupSecondaryTextColor
+                                    font: networkTrafficByte.settings.popupSmallFont
                                 }
                                 Text {
                                     width: 72
                                     horizontalAlignment: Text.AlignRight
                                     text: panel.hasHistory ? panel.size(legend.modelData.value) : "—"
-                                    color: networkTraffic.settings.popupTextColor
-                                    font: networkTraffic.settings.popupFont
+                                    color: networkTrafficByte.settings.popupTextColor
+                                    font: networkTrafficByte.settings.popupFont
                                 }
                             }
                         }
@@ -738,21 +738,21 @@ Item {
                         Text {
                             id: topTick
                             text: panel.size(panel.maximum)
-                            color: networkTraffic.settings.popupSecondaryTextColor
-                            font: networkTraffic.settings.popupSmallFont
+                            color: networkTrafficByte.settings.popupSecondaryTextColor
+                            font: networkTrafficByte.settings.popupSmallFont
                             y: -height / 2
                         }
                         Text {
                             id: middleTick
                             text: panel.size(panel.maximum / 2)
-                            color: networkTraffic.settings.popupSecondaryTextColor
-                            font: networkTraffic.settings.popupSmallFont
+                            color: networkTrafficByte.settings.popupSecondaryTextColor
+                            font: networkTrafficByte.settings.popupSmallFont
                             y: (parent.height - height) / 2
                         }
                         Text {
                             text: "0"
-                            color: networkTraffic.settings.popupSecondaryTextColor
-                            font: networkTraffic.settings.popupSmallFont
+                            color: networkTrafficByte.settings.popupSecondaryTextColor
+                            font: networkTrafficByte.settings.popupSmallFont
                             y: parent.height - height / 2
                         }
                     }
@@ -769,7 +769,7 @@ Item {
                                 width: plot.width
                                 height: 1
                                 y: index * (plot.height - 1) / 2
-                                color: Qt.alpha(networkTraffic.settings.popupTextColor, 0.075)
+                                color: Qt.alpha(networkTrafficByte.settings.popupTextColor, 0.075)
                             }
                         }
                         Row {
@@ -792,7 +792,7 @@ Item {
                                         anchors.leftMargin: 1
                                         anchors.rightMargin: 1
                                         radius: 3
-                                        color: Qt.alpha(networkTraffic.settings.popupTextColor, 0.045)
+                                        color: Qt.alpha(networkTrafficByte.settings.popupTextColor, 0.045)
                                         visible: panel.hoveredIndex === bar.index
                                     }
                                     Rectangle {
@@ -801,7 +801,7 @@ Item {
                                         x: Math.round((parent.width - width) / 2)
                                         y: parent.height - height
                                         radius: 2
-                                        color: networkTraffic.settings.downColor
+                                        color: networkTrafficByte.settings.downColor
                                         opacity: panel.hoveredIndex < 0 || panel.hoveredIndex === bar.index ? 0.92 : 0.5
                                     }
                                     Rectangle {
@@ -810,7 +810,7 @@ Item {
                                         x: Math.round((parent.width - width) / 2)
                                         y: parent.height - height - bar.downHeight - 1
                                         radius: 2
-                                        color: networkTraffic.settings.upColor
+                                        color: networkTrafficByte.settings.upColor
                                         opacity: panel.hoveredIndex < 0 || panel.hoveredIndex === bar.index ? 0.92 : 0.5
                                     }
                                     Text {
@@ -821,8 +821,8 @@ Item {
                                             : Qt.formatDate(new Date(bar.modelData.stamp), "d MMM")
                                         visible: panel.period === 1 || (panel.period === 0 ? bar.index % 6 === 0
                                             : bar.index === 0 || bar.index === 14 || bar.index === panel.points.length - 1)
-                                        color: networkTraffic.settings.popupSecondaryTextColor
-                                        font: networkTraffic.settings.popupSmallFont
+                                        color: networkTrafficByte.settings.popupSecondaryTextColor
+                                        font: networkTrafficByte.settings.popupSmallFont
                                     }
                                     HoverHandler {
                                         onHoveredChanged: {
@@ -845,21 +845,21 @@ Item {
                             x: Math.max(0, Math.min(plot.width - width, (panel.hoveredIndex + 0.5) * plot.width / panel.points.length - width / 2))
                             y: 3
                             radius: 5
-                            color: networkTraffic.settings.detailColor
+                            color: networkTrafficByte.settings.detailColor
                             border.width: 1
-                            border.color: networkTraffic.settings.detailBorderColor
+                            border.color: networkTrafficByte.settings.detailBorderColor
                             Column {
                                 anchors.fill: parent; anchors.margins: 9
                                 spacing: 4
                                 Text {
                                     text: detail.point ? Qt.formatDateTime(new Date(detail.point.stamp), panel.period === 0 ? "ddd, d MMM · hh:mm" : "ddd, d MMM") : ""
-                                    color: networkTraffic.settings.popupTextColor
-                                    font: networkTraffic.settings.detailTitleFont
+                                    color: networkTrafficByte.settings.popupTextColor
+                                    font: networkTrafficByte.settings.detailTitleFont
                                 }
                                 Text {
                                     text: detail.point ? `↑ ${panel.size(detail.point.uploaded)}   ↓ ${panel.size(detail.point.downloaded)}` : ""
-                                    color: networkTraffic.settings.popupSecondaryTextColor
-                                    font: networkTraffic.settings.popupSmallFont
+                                    color: networkTrafficByte.settings.popupSecondaryTextColor
+                                    font: networkTrafficByte.settings.popupSmallFont
                                 }
                             }
                         }
@@ -875,23 +875,23 @@ Item {
                             width: 24; height: 24
                             visible: monitor.data.connected && monitor.history.loading
                             running: visible
-                            palette.dark: networkTraffic.settings.popupSecondaryTextColor
+                            palette.dark: networkTrafficByte.settings.popupSecondaryTextColor
                         }
                         Text {
                             width: parent.width
                             text: !monitor.data.connected ? "Connect to a network to view usage"
                                 : monitor.history.loading ? "Loading usage history..." : "Usage history is unavailable"
-                            color: networkTraffic.settings.popupSecondaryTextColor
+                            color: networkTrafficByte.settings.popupSecondaryTextColor
                             horizontalAlignment: Text.AlignHCenter
-                            font: networkTraffic.settings.popupFont
+                            font: networkTrafficByte.settings.popupFont
                         }
                         Text {
                             width: parent.width
                             visible: monitor.data.connected && !monitor.history.loading
                             text: "Live speeds and session usage are still available."
-                            color: networkTraffic.settings.popupSecondaryTextColor
+                            color: networkTrafficByte.settings.popupSecondaryTextColor
                             horizontalAlignment: Text.AlignHCenter
-                            font: networkTraffic.settings.popupSmallFont
+                            font: networkTrafficByte.settings.popupSmallFont
                         }
                     }
                 }
@@ -905,22 +905,22 @@ Item {
                 anchors.bottom: parent.bottom
                 anchors.margins: 1
                 height: 40
-                bottomLeftRadius: networkTraffic.settings.popupRadius - 1
-                bottomRightRadius: networkTraffic.settings.popupRadius - 1
-                color: networkTraffic.settings.popupSecondaryBackgroundColor
+                bottomLeftRadius: networkTrafficByte.settings.popupRadius - 1
+                bottomRightRadius: networkTrafficByte.settings.popupRadius - 1
+                color: networkTrafficByte.settings.popupSecondaryBackgroundColor
 
                 Rectangle {
                     width: parent.width
                     height: 1
-                    color: networkTraffic.settings.popupDividerColor
+                    color: networkTrafficByte.settings.popupDividerColor
                 }
 
                 Text {
                     x: 16
                     anchors.verticalCenter: parent.verticalCenter
                     text: qsTr("Windows usage estimates")
-                    color: networkTraffic.settings.popupSecondaryTextColor
-                    font: networkTraffic.settings.popupSmallFont
+                    color: networkTrafficByte.settings.popupSecondaryTextColor
+                    font: networkTrafficByte.settings.popupSmallFont
                     HoverHandler { id: infoHover }
                     ToolTip.visible: infoHover.hovered
                     ToolTip.delay: 500
@@ -935,8 +935,8 @@ Item {
                     visible: panel.hasHistory && text !== ""
                     text: monitor.history.updatedAt > 0
                         ? qsTr("Updated %1").arg(Qt.formatTime(new Date(monitor.history.updatedAt), "hh:mm")) : ""
-                    color: networkTraffic.settings.popupTertiaryTextColor
-                    font: networkTraffic.settings.popupSmallFont
+                    color: networkTrafficByte.settings.popupTertiaryTextColor
+                    font: networkTrafficByte.settings.popupSmallFont
                 }
             }
         }

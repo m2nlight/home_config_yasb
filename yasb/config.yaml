@@ -7,6 +7,7 @@ bars:
     layout: default
     screens:
       - '*'
+      # - primary
     edge: top
     thickness: 24
     margin:
@@ -18,19 +19,20 @@ bars:
     backdrop: false
     widgets:
       left:
-        - Weather
+        - Launchpad
+        - WindowSwitcher
         - Cpu
         - Memory
         - Github
         - DeepSeekBalance
-        - NetworkTraffic
+        - NetworkTrafficByte
       center:
         #- ActiveWindow
-        - Clock
+        - ChineseClock
       right:
-        - WindowSwitcher
-        - Reminder
         - Systray
+        - Reminder
+        - Weather
         - Network
         - Volume
         - Battery
