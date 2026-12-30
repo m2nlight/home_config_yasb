@@ -30,7 +30,7 @@ bars:
         #- ActiveWindow
         - ChineseClock
       right:
-        - Systray
+        #- Systray
         - Reminder
         - Weather
         - Network
