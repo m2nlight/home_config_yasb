@@ -33,6 +33,7 @@ Item {
         // adapter alone, even when another one carries the internet
         property string interfaceName: "auto"
         property int updateInterval: 2000
+        // "bytes" shows IEC binary bytes/s (KiB/s, base 1024); "bits" shows decimal bits/s (kb/s, base 1000)
         property string speedUnit: "bytes"
         property int decimals: 1
         // Bar-label thresholds in bytes per second; the popup always shows the measured rates
@@ -50,6 +51,7 @@ Item {
         property real labelWidth: 0
         property int labelAlignment: Qt.AlignLeft
         property int popupWidth: 404
+        // Where the popup lines up with the widget: left, center or right; top, center or bottom on a vertical bar
         property string popupAlignment: "center"
         // Text on the bar takes the theme's colour, and labels the bar's font; parts set in font replace the bar's
         property color textColor: theme.colors.text
@@ -134,6 +136,10 @@ Item {
     }
 
     property bool showAlternate: false
+    // Data amounts always use IEC binary bytes; the popup toggles speedUnit between KiB/s and kb/s
+    readonly property int byteBase: 1024
+    readonly property var byteUnits: ["B", "KiB", "MiB", "GiB", "TiB", "PiB"]
+    readonly property string settingsFile: dataFolder.file("units.json")
     readonly property string text: format(showAlternate ? settings.alternateLabel : settings.label)
     readonly property var stats: monitor.data
     readonly property var history: monitor.history
@@ -144,25 +150,48 @@ Item {
     readonly property string edge: bar.edge
     readonly property bool shown: !settings.hideWhenOffline || monitor.data.connected
 
+    DataFolder {
+        id: dataFolder
+    }
+
+    Component.onCompleted: {
+        if (!FileStore.exists(settingsFile)) return
+        try {
+            const saved = JSON.parse(FileStore.read(settingsFile) || "{}")
+            if (saved && (saved.speedUnit === "bytes" || saved.speedUnit === "bits"))
+                settings.speedUnit = saved.speedUnit
+        } catch (error) {
+            console.warn("NetworkTrafficByte: cannot read unit settings", error)
+        }
+    }
+
+    function toggleUnits() {
+        settings.speedUnit = settings.speedUnit === "bytes" ? "bits" : "bytes"
+        if (!FileStore.write(settingsFile, JSON.stringify({ speedUnit: settings.speedUnit })))
+            console.warn("NetworkTrafficByte: cannot write unit settings", settingsFile)
+    }
+
     function speed(bytesPerSecond: real, threshold: real): string {
         const bits = settings.speedUnit !== "bytes"
-        const base = bits ? 1000 : 1024
-        const units = bits ? ["bps", "Kbps", "Mbps", "Gbps", "Tbps"] : ["B/s", "KiB/s", "MiB/s", "GiB/s", "TiB/s"]
+        const base = bits ? 1000 : networkTrafficByte.byteBase
+        const units = bits ? ["bit/s", "kb/s", "Mb/s", "Gb/s", "Tb/s"]
+            : networkTrafficByte.byteUnits.map(unit => unit + "/s")
         let value = bytesPerSecond < threshold ? 0 : Math.max(0, bytesPerSecond) * (bits ? 8 : 1)
         let unit = 0
         while (value >= base && unit < units.length - 1) {
             value /= base
             ++unit
         }
-        return (value === 0 ? "0" : value.toFixed(Math.max(0, Math.min(settings.decimals, 3)))) + " " + units[unit]
+        return `${value === 0 ? "0" : value.toFixed(Math.max(0, Math.min(settings.decimals, 3)))} ${units[unit]}`
     }
 
     function dataSize(bytes: real): string {
-        const units = ["B", "KB", "MB", "GB", "TB", "PB"]
+        const base = networkTrafficByte.byteBase
+        const units = networkTrafficByte.byteUnits
         let value = Math.max(0, bytes)
         let unit = 0
-        while (value >= 1000 && unit < units.length - 1) {
-            value /= 1000
+        while (value >= base && unit < units.length - 1) {
+            value /= base
             ++unit
         }
         return `${unit === 0 ? Math.floor(value) : value.toFixed(1)} ${units[unit]}`
@@ -170,14 +199,16 @@ Item {
 
     // Today included, as the popup's 7 and 30 days tabs count them
     function usage(days: int, key: string): real {
+        const daily = Array.isArray(monitor.history.daily) ? monitor.history.daily : []
         const start = new Date()
         start.setHours(0, 0, 0, 0)
         start.setDate(start.getDate() - (days - 1))
-        return monitor.history.daily.filter(point => point.stamp >= start.getTime()).reduce((sum, point) => sum + point[key], 0)
+        return daily.filter(point => point.stamp >= start.getTime()).reduce((sum, point) => sum + point[key], 0)
     }
 
     function format(template: string): string {
         const data = monitor.data
+        const hourly = Array.isArray(monitor.history.hourly) ? monitor.history.hourly : []
         // Resolve only placeholders the label actually uses: history scans are expensive.
         const values = {
             download_speed: () => speed(data.downloadRate, settings.minimumDownloadRate),
@@ -185,8 +216,8 @@ Item {
             session_downloaded: () => dataSize(data.sessionDownloaded),
             session_uploaded: () => dataSize(data.sessionUploaded),
             session_time: () => duration(data.sessionSeconds),
-            today_downloaded: () => dataSize(monitor.history.hourly.reduce((sum, point) => sum + point.downloaded, 0)),
-            today_uploaded: () => dataSize(monitor.history.hourly.reduce((sum, point) => sum + point.uploaded, 0)),
+            today_downloaded: () => dataSize(hourly.reduce((sum, point) => sum + point.downloaded, 0)),
+            today_uploaded: () => dataSize(hourly.reduce((sum, point) => sum + point.uploaded, 0)),
             week_downloaded: () => dataSize(usage(7, "downloaded")),
             week_uploaded: () => dataSize(usage(7, "uploaded")),
             month_downloaded: () => dataSize(usage(30, "downloaded")),
@@ -200,34 +231,19 @@ Item {
     }
 
     function duration(seconds: real): string {
-        const v = Math.max(0, Math.floor(seconds))
-        if (v >= 86400) return `${Math.floor(v / 86400)}d ${Math.floor(v / 3600) % 24}h`
-        if (v >= 3600) return `${Math.floor(v / 3600)}h ${Math.floor(v / 60) % 60}m`
-        return v >= 60 ? `${Math.floor(v / 60)}m` : `${v}s`
+        const value = Math.max(0, Math.floor(seconds))
+        const days = Math.floor(value / 86400)
+        const hours = Math.floor(value / 3600) % 24
+        const minutes = Math.floor(value / 60) % 60
+        if (days > 0)
+            return `${days}d ${hours}h`
+        if (value >= 3600)
+            return `${Math.floor(value / 3600)}h ${minutes}m`
+        return value >= 60 ? `${Math.floor(value / 60)}m` : `${value}s`
     }
 
     function placePopup() {
-        const start = mapToGlobal(0, 0)
-        const screen = networkTrafficByte.Screen
-        let px
-        let py
-        switch (edge) {
-        case "left":
-            px = start.x + width + settings.popupGap
-            py = start.y + (height - popup.height) / 2
-            break
-        case "right":
-            px = start.x - popup.width - settings.popupGap
-            py = start.y + (height - popup.height) / 2
-            break
-        default:
-            px = settings.popupAlignment === "left" ? start.x
-                : settings.popupAlignment === "right" ? start.x + width - popup.width : start.x + (width - popup.width) / 2
-            py = edge === "bottom" ? start.y - popup.height - settings.popupGap : start.y + height + settings.popupGap
-            break
-        }
-        popup.x = Math.round(Math.max(screen.virtualX + 8, Math.min(px, screen.virtualX + screen.width - popup.width - 8)))
-        popup.y = Math.round(Math.max(screen.virtualY + 8, Math.min(py, screen.virtualY + screen.desktopAvailableHeight - popup.height - 8)))
+        popup.place(networkTrafficByte, edge, settings.popupGap, settings.popupAlignment)
     }
 
     function togglePopup() {
@@ -276,6 +292,7 @@ Item {
 
     Row {
         id: row
+        x: Math.max(0, Math.round((parent.width - width) / 2))
         height: parent.height
         spacing: 4
 
@@ -293,7 +310,7 @@ Item {
             id: labelText
             objectName: "label"
             anchors.verticalCenter: parent.verticalCenter
-            visible: text !== ""
+            visible: text !== "" && (!networkTrafficByte.bar.vertical || networkTrafficByte.settings.icon === "")
             width: networkTrafficByte.settings.labelWidth > 0 ? networkTrafficByte.settings.labelWidth : implicitWidth
             text: networkTrafficByte.text
             textFormat: Text.PlainText
@@ -325,7 +342,8 @@ Item {
         delay: 400
         text: monitor.error || qsTr("Upload: %1\nDownload: %2")
             .arg(networkTrafficByte.speed(monitor.data.uploadRate, 0)).arg(networkTrafficByte.speed(monitor.data.downloadRate, 0))
-        y: networkTrafficByte.edge === "bottom" ? -implicitHeight - 6 : networkTrafficByte.height + 6
+        x: networkTrafficByte.edge === "left" ? networkTrafficByte.width + 6 : networkTrafficByte.edge === "right" ? -implicitWidth - 6 : (networkTrafficByte.width - implicitWidth) / 2
+        y: networkTrafficByte.bar.vertical ? (networkTrafficByte.height - implicitHeight) / 2 : networkTrafficByte.edge === "bottom" ? -implicitHeight - 6 : networkTrafficByte.height + 6
     }
 
     BackdropPopup {
@@ -363,16 +381,17 @@ Item {
             readonly property string downloadText: networkTrafficByte.speed(monitor.data.downloadRate, 0)
             readonly property string uploadText: networkTrafficByte.speed(monitor.data.uploadRate, 0)
 
-            readonly property bool hasHistory: monitor.data.connected && !monitor.history.loading && points.length > 0
+            readonly property bool hasHistory: monitor.data.connected && !monitor.history?.loading && points.length > 0
             readonly property var points: {
                 // Skip filtering a 30-day history while the popup is closed.
                 if (!popup.visible && popup.reveal <= 0) return []
                 if (period === 0)
-                    return monitor.history.hourly
+                    return Array.isArray(monitor.history.hourly) ? monitor.history.hourly : []
+                const daily = Array.isArray(monitor.history.daily) ? monitor.history.daily : []
                 const start = new Date()
                 start.setHours(0, 0, 0, 0)
                 start.setDate(start.getDate() - (period === 1 ? 6 : 29))
-                return monitor.history.daily.filter(point => point.stamp >= start.getTime())
+                return daily.filter(point => point.stamp >= start.getTime())
             }
             readonly property real totalDown: points.reduce((sum, point) => sum + point.downloaded, 0)
             readonly property real totalUp: points.reduce((sum, point) => sum + point.uploaded, 0)
@@ -389,11 +408,12 @@ Item {
             border.color: networkTrafficByte.settings.popupBorderColor
 
             function size(bytes: real): string {
-                const units = ["B", "KB", "MB", "GB", "TB"]
+                const base = networkTrafficByte.byteBase
+                const units = networkTrafficByte.byteUnits
                 let amount = Math.max(0, bytes)
                 let index = 0
-                while (amount >= 1000 && index < units.length - 1) {
-                    amount /= 1000
+                while (amount >= base && index < units.length - 1) {
+                    amount /= base
                     ++index
                 }
                 return `${index === 0 ? Math.floor(amount) : amount.toFixed(amount < 10 ? 2 : 1)} ${units[index]}`
@@ -458,6 +478,30 @@ Item {
                                 popup.y = point.y + grab.y
                             }
                         }
+                    }
+                    ToolButton {
+                        id: unitToggle
+                        implicitWidth: 36
+                        implicitHeight: 28
+                        hoverEnabled: true
+                        Accessible.name: networkTrafficByte.settings.speedUnit === "bytes" ? "KiB/s units" : "kb/s units"
+                        ToolTip.visible: hovered
+                        ToolTip.delay: 400
+                        ToolTip.text: networkTrafficByte.settings.speedUnit === "bytes"
+                            ? "Switch to kb/s (bits, 1000)" : "Switch to KiB/s (bytes, 1024)"
+                        contentItem: Text {
+                            text: networkTrafficByte.settings.speedUnit === "bytes" ? "KiB" : "kb"
+                            color: networkTrafficByte.settings.popupTextColor
+                            opacity: 0.6
+                            font: networkTrafficByte.settings.popupSmallFont
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                        background: Rectangle {
+                            color: unitToggle.hovered ? networkTrafficByte.settings.popupHoverColor : "transparent"
+                            radius: 4
+                        }
+                        onClicked: networkTrafficByte.toggleUnits()
                     }
                     IconButton {
                         glyph: networkTrafficByte.settings.popupIcons.refresh

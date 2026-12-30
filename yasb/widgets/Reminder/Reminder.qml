@@ -30,10 +30,16 @@ Item {
         property real popupGap: theme.popup.gap
 
         // Behaviour
-        // Idle poll rate; check() drops to 1s while a reminder/snooze is near.
-        property int checkInterval: 5000
+        // Upper bound on idle wake-ups; normally the timer sleeps until the next
+        // reminder, snooze or midnight, so 5s/1s polling is no longer needed.
+        property int checkInterval: 300000
         property int snoozeMinutes: 5
-        property bool playSound: false
+        // Like Clock's alarm: repeat the sound every soundInterval ms for
+        // soundSeconds. Empty soundFile uses the built-in notification sound.
+        property bool sound: true
+        property url soundFile
+        property int soundSeconds: 60
+        property int soundInterval: 3000
         // Hide the popup after 10 minutes when it is left unattended.
         property int autoCloseSeconds: 600
         // Deleted reminders stay in the trash for 30 days before being purged.
@@ -92,28 +98,34 @@ Item {
     implicitWidth: row.implicitWidth
     implicitHeight: settings.iconSize + 8
 
-    property var reminders: []
-    property var trash: []
-    property var fired: ({})
-    property var snoozes: []
+    // Mirrors of the shared state owned by ReminderBus; never assign directly.
+    readonly property var reminders: Bus.ReminderBus.reminders
+    readonly property var trash: Bus.ReminderBus.trash
+    readonly property var fired: Bus.ReminderBus.fired
+    readonly property var snoozes: Bus.ReminderBus.snoozes
     // One boolean per reminder: true while it has an unhandled alert.
-    property var unhandled: ({})
-    property var alertItems: []
+    readonly property var unhandled: Bus.ReminderBus.unhandled
+    readonly property var alertItems: Bus.ReminderBus.alertItems
+    readonly property int alertSeq: Bus.ReminderBus.alertSeq
+    onAlertSeqChanged: showAlert()
+    onAlertItemsChanged: if (alertItems.length === 0) hideAlert()
     property bool trashVisible: false
     property var draft: ({})
     property int editingIndex: -1
     property bool formVisible: false
     property string formError: ""
+    readonly property bool muted: Bus.ReminderBus.muted
 
-    // Identifies this instance so it can ignore events it emitted itself.
+    // Identifies this instance for leader election.
     readonly property string instanceId: makeId()
-    readonly property bool soloInstance: Qt.application.screens.length <= 1
+    property bool initialized: false
+    readonly property bool isLeader: Bus.ReminderBus.leaderId === instanceId
 
     // Cache avoids re-parsing/reassigning state on every timer tick.
-    property string storeRawCache: ""
     property string lastMinute: ""
     property string lastDay: ""
-    property int pollInterval: 5000
+    property int pollInterval: 300000
+    property real soundUntil: 0
 
     readonly property string storeFile: dataFolder.file("reminder.json")
     readonly property int enabledCount: reminders.filter(r => r.enabled).length
@@ -157,7 +169,8 @@ Item {
             repeat: repeat,
             days: days,
             date: String(source.date || ymd(new Date())),
-            enabled: source.enabled !== false
+            enabled: source.enabled !== false,
+            sound: source.sound !== false
         }
     }
 
@@ -187,105 +200,98 @@ Item {
         return result
     }
 
-    function addUnhandled(ids: var) {
-        const next = Object.assign({}, unhandled)
+    function setUnhandled(store: var, ids: var, add: bool): bool {
+        const next = Object.assign({}, store.unhandled)
+        let changed = false
         for (const id of ids) {
-            if (id) next[id] = true
+            if (!id) continue
+            if (add) {
+                if (!next[id]) {
+                    next[id] = true
+                    changed = true
+                }
+            } else if (next[id]) {
+                delete next[id]
+                changed = true
+            }
         }
-        unhandled = next
-    }
-
-    function dropUnhandled(ids: var) {
-        const next = Object.assign({}, unhandled)
-        for (const id of ids) {
-            if (id) delete next[id]
-        }
-        unhandled = next
+        if (changed) store.unhandled = next
+        return changed
     }
 
     function applyStoreData(data: var) {
         const seed = Array.isArray(settings.reminders) ? settings.reminders : []
         const source = Array.isArray(data.reminders) ? data.reminders : seed
-        reminders = source.map(normalize)
-        trash = (Array.isArray(data.trash) ? data.trash : []).map(normalizeTrashed)
-        fired = (data.fired && typeof data.fired === "object" && !Array.isArray(data.fired)) ? data.fired : ({})
-        snoozes = Array.isArray(data.snoozes) ? data.snoozes.filter(s => s && s.text && s.at) : []
-        unhandled = normalizeUnhandled(data.unhandled !== undefined ? data.unhandled : data.pending)
+        Bus.ReminderBus.update(function(store) {
+            store.reminders = source.map(normalize)
+            store.trash = (Array.isArray(data.trash) ? data.trash : []).map(normalizeTrashed)
+            store.fired = (data.fired && typeof data.fired === "object" && !Array.isArray(data.fired)) ? data.fired : ({})
+            store.snoozes = Array.isArray(data.snoozes) ? data.snoozes.filter(s => s && s.text && s.at) : []
+            store.unhandled = normalizeUnhandled(data.unhandled !== undefined ? data.unhandled : data.pending)
+            store.muted = data.muted === true
+            return false
+        })
+        // Force the next check() to re-evaluate even within the current minute.
+        lastMinute = ""
+        lastDay = ""
     }
 
     function loadStore() {
-        let data = ({})
-        const exists = FileStore.exists(storeFile)
-        if (exists) {
-            const raw = FileStore.read(storeFile) || ""
-            storeRawCache = raw
-            if (raw) {
+        const info = Bus.ReminderBus.loadRaw(storeFile)
+        if (info !== null) {
+            let data = ({})
+            if (info.raw) {
                 try {
-                    data = JSON.parse(raw) || ({})
+                    data = JSON.parse(info.raw) || ({})
                 } catch (error) {
                     console.warn("Reminder: cannot parse store, using defaults", error)
                 }
             }
+            const needsMigration = data.unhandled === undefined && Array.isArray(data.pending)
+            applyStoreData(data)
+            if (!info.exists || needsMigration)
+                Bus.ReminderBus.requestSave()
         }
-        const needsMigration = data.unhandled === undefined && Array.isArray(data.pending)
-        applyStoreData(data)
-        lastMinute = ""
-        lastDay = ""
-        if (!exists || needsMigration)
-            saveStore()
+        if (muted) stopSound()
+        schedule()
     }
 
-    // Another instance saved the user data file: reload every bound view.
-    function reloadStore() {
-        if (!FileStore.exists(storeFile)) return
-        const raw = FileStore.read(storeFile) || ""
-        if (raw === storeRawCache) return
-        storeRawCache = raw
-        let data
-        try {
-            data = JSON.parse(raw) || ({})
-        } catch (error) {
-            console.warn("Reminder: cannot reload store", error)
+    function toggleMuted() {
+        Bus.ReminderBus.update(function(store) {
+            store.muted = !store.muted
+        })
+        if (muted) stopSound()
+    }
+
+    function playSoundOnce() {
+        const file = String(reminder.settings.soundFile || "")
+        if (file !== "")
+            Notifier.playSound(file)
+        else
+            Notifier.playSound()
+    }
+
+    function stopSound() {
+        soundTick.stop()
+        Notifier.stopSound()
+    }
+
+    function startSound() {
+        stopSound()
+        if (!reminder.isLeader || reminder.muted || !settings.sound || settings.soundSeconds <= 0)
             return
-        }
-        applyStoreData(data)
-    }
-
-    function saveStore() {
-        const raw = JSON.stringify({
-            reminders: reminders,
-            trash: trash,
-            fired: fired,
-            snoozes: snoozes,
-            unhandled: unhandled
-        }, null, 2)
-        if (!FileStore.write(storeFile, raw)) {
-            console.warn("Reminder: cannot write", storeFile)
+        if (!alertItems.some(item => item.sound !== false))
             return
-        }
-        storeRawCache = raw
-        if (!soloInstance)
-            Bus.ReminderBus.dataSaved(instanceId)
-    }
-
-    // In-process broadcasts; no disk IO, delivered to every other instance.
-    function broadcastAlert(items: var) {
-        if (!soloInstance)
-            Bus.ReminderBus.alertFired(items, instanceId)
-    }
-
-    function broadcastDismiss(mode: string, ids: var) {
-        if (!soloInstance)
-            Bus.ReminderBus.alertDismissed(mode, ids, instanceId)
+        soundUntil = Date.now() + settings.soundSeconds * 1000
+        playSoundOnce()
+        soundTick.start()
     }
 
     function showAlert() {
         if (alertItems.length === 0) return
-        placeAlert()
-        alertWindow.show()
-        alertWindow.requestActivate()
-        if (settings.playSound)
-            Notifier.playSound()
+        alertWindow.appear()
+        // Only the leader rings, so multiple bars never stack the sound.
+        startSound()
         if (settings.autoCloseSeconds > 0)
             autoClose.restart()
     }
@@ -310,48 +316,65 @@ Item {
 
     // Called once per day: past fire keys and expired trash can never be useful again.
     function pruneOldState(dayKey: string) {
-        let changed = false
-        for (const key of Object.keys(fired)) {
-            let date = ""
-            for (const part of key.split("|")) {
-                if (/^\d{4}-\d{2}-\d{2}$/.test(part)) {
-                    date = part
-                    break
+        Bus.ReminderBus.update(function(store) {
+            let changed = false
+            const nextFired = Object.assign({}, store.fired)
+            for (const key of Object.keys(nextFired)) {
+                let date = ""
+                for (const part of key.split("|")) {
+                    if (/^\d{4}-\d{2}-\d{2}$/.test(part)) {
+                        date = part
+                        break
+                    }
+                }
+                if (date !== "" && date < dayKey) {
+                    delete nextFired[key]
+                    changed = true
                 }
             }
-            if (date !== "" && date < dayKey) {
-                delete fired[key]
+            const kept = store.trash.filter(item => item.deletedAt > Date.now() - reminder.settings.trashDays * 86400000)
+            if (kept.length !== store.trash.length) {
+                store.trash = kept
                 changed = true
             }
-        }
-        const kept = trash.filter(item => item.deletedAt > Date.now() - reminder.settings.trashDays * 86400000)
-        if (kept.length !== trash.length) {
-            trash = kept
-            changed = true
-        }
-        if (changed) saveStore()
+            if (changed) store.fired = nextFired
+            return changed
+        })
     }
 
-    // True while a reminder or snooze is due within the next minute.
-    function isNearEvent(now: date): bool {
+    // Milliseconds until the next snooze, reminder or midnight boundary.
+    // The 50ms margin ensures the timer fires after (not just before) the due minute.
+    function nextCheckDelay(now: date): int {
         const ms = now.getTime()
+        let best = Number.MAX_SAFE_INTEGER
         for (const item of snoozes) {
-            if (item.at >= ms && item.at - ms <= 60000) return true
+            const delta = Number(item.at) - ms
+            if (delta <= 0) return 250
+            if (delta < best) best = delta
         }
-        const current = hhmm(now)
-        const nextMinute = hhmm(new Date(ms + 60000))
         const dayKey = ymd(now)
         for (const entry of reminders) {
             if (!entry.enabled || !matches(entry, now)) continue
             if (fired[entry.id + "|" + dayKey + "|" + entry.time]) continue
-            if (entry.time === current || entry.time === nextMinute) return true
+            const parts = entry.time.split(":")
+            const at = new Date(now.getFullYear(), now.getMonth(), now.getDate(),
+                                Number(parts[0]), Number(parts[1]), 0, 0).getTime()
+            const delta = at - ms
+            if (delta <= 0) return 250
+            if (delta < best) best = delta
         }
-        return false
+        const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 1, 0).getTime()
+        best = Math.min(best, tomorrow - ms)
+        return Math.max(250, Math.min(best + 50, Math.max(1000, settings.checkInterval)))
+    }
+
+    function schedule(now: date) {
+        pollInterval = nextCheckDelay(now || new Date())
+        tick.restart()
     }
 
     function check() {
         const now = new Date()
-        pollInterval = isNearEvent(now) ? 1000 : settings.checkInterval
         const dayKey = ymd(now)
         if (dayKey !== lastDay) {
             lastDay = dayKey
@@ -362,116 +385,118 @@ Item {
         const minuteChanged = current !== lastMinute
         lastMinute = current
         const due = []
-        let remindersChanged = false
 
         // Reminder times only need re-evaluation when the minute changes.
-        if (minuteChanged) {
-            for (const entry of reminders) {
-                if (!entry.enabled || entry.time !== current || !matches(entry, now))
-                    continue
-                const key = entry.id + "|" + dayKey + "|" + current
-                if (fired[key])
-                    continue
-                fired[key] = true
-                if (entry.repeat === "once")
-                    entry.enabled = false
-                due.push({ key: key, text: entry.text, time: current, source: entry.id, id: entry.id })
-                remindersChanged = true
+        Bus.ReminderBus.update(function(store) {
+            let changed = false
+            const nextFired = Object.assign({}, store.fired)
+            const nextReminders = store.reminders.slice()
+            if (minuteChanged) {
+                for (let i = 0; i < nextReminders.length; i++) {
+                    const entry = nextReminders[i]
+                    if (!entry.enabled || entry.time !== current || !matches(entry, now))
+                        continue
+                    const key = entry.id + "|" + dayKey + "|" + current
+                    if (nextFired[key])
+                        continue
+                    nextFired[key] = true
+                    if (entry.repeat === "once")
+                        nextReminders[i] = Object.assign({}, entry, { enabled: false })
+                    due.push({ key: key, text: entry.text, time: current, source: entry.id, id: entry.id,
+                               sound: entry.sound !== false })
+                    changed = true
+                }
             }
-        }
 
-        let snoozesChanged = false
-        if (snoozes.length > 0) {
             const remaining = []
-            for (const item of snoozes) {
+            for (const item of store.snoozes) {
                 if (item.at <= now.getTime()) {
                     due.push({
                         key: "snooze-" + item.id,
                         text: item.text,
                         time: hhmm(new Date(item.at)),
                         source: item.source || "",
-                        id: item.source || ""
+                        id: item.source || "",
+                        sound: item.sound !== false
                     })
-                    snoozesChanged = true
+                    changed = true
                 } else {
                     remaining.push(item)
                 }
             }
-            if (snoozesChanged) snoozes = remaining
-        }
+            if (!changed) return false
+            store.fired = nextFired
+            store.reminders = nextReminders
+            if (remaining.length !== store.snoozes.length)
+                store.snoozes = remaining
+            if (due.length > 0) {
+                setUnhandled(store, due.map(item => item.source || item.id || item.key), true)
+                store.alertItems = due
+                store.alertSeq += 1
+            }
+            return true
+        })
 
-        if (due.length > 0)
-            addUnhandled(due.map(item => item.source || item.id || item.key))
-        if (remindersChanged || snoozesChanged || due.length > 0) {
-            if (remindersChanged) reminders = reminders.slice()
-            saveStore()
-        }
-        if (due.length > 0) {
-            broadcastAlert(due)
-            alertItems = due
-            showAlert()
-        }
+        schedule(now)
     }
 
+    // Hides only this screen's alert window; the shared alert list is untouched.
     function hideAlert() {
         autoClose.stop()
-        alertWindow.hide()
-        alertItems = []
+        stopSound()
+        if (alertWindow.visible)
+            alertWindow.leave()
+        else
+            alertWindow.hide()
     }
 
     // Close the popup without acknowledging: the flag stays.
     function hidePopup(broadcast: bool) {
         if (broadcast && alertItems.length > 0)
-            broadcastDismiss("hide", [])
+            Bus.ReminderBus.alertItems = []
         hideAlert()
     }
 
     // Only an explicit acknowledgement clears the flags.
-    function acknowledgeAlerts(broadcast: bool) {
+    function acknowledgeAlerts() {
         if (alertItems.length === 0) {
             hideAlert()
             return
         }
         const sources = alertItems.map(item => item.source || item.id).filter(s => s)
-        if (sources.length > 0) {
-            dropUnhandled(sources)
-            saveStore()
-        }
-        if (broadcast)
-            broadcastDismiss("ack", [])
+        Bus.ReminderBus.update(function(store) {
+            const changed = setUnhandled(store, sources, false)
+            store.alertItems = []
+            return changed
+        })
         hideAlert()
-    }
-
-    // Drop only this reminder's count flag; popup and sync state are untouched.
-    function clearRecord(id: string) {
-        if (unhandled[id]) dropUnhandled([id])
     }
 
     // The check button also acknowledges the popup and other screens.
     function acknowledgeEntry(id: string) {
-        clearRecord(id)
-        const remaining = alertItems.filter(item => (item.source || item.id) !== id)
-        const changed = remaining.length !== alertItems.length
-        alertItems = remaining
-        saveStore()
-        if (changed)
-            broadcastDismiss("entry", [id])
-        if (alertItems.length === 0) hideAlert()
+        Bus.ReminderBus.update(function(store) {
+            const next = store.alertItems.filter(item => (item.source || item.id) !== id)
+            const removed = next.length !== store.alertItems.length
+            const cleared = setUnhandled(store, [id], false)
+            if (removed) store.alertItems = next
+            return cleared
+        })
     }
 
-    function snoozeAlerts(broadcast: bool) {
+    function snoozeAlerts() {
         if (alertItems.length === 0) return
-        for (const item of alertItems) {
-            snoozes.push({
-                id: makeId(),
-                text: item.text,
-                at: Date.now() + settings.snoozeMinutes * 60000,
-                source: item.source || ""
-            })
-        }
-        saveStore()
-        if (broadcast)
-            broadcastDismiss("hide", [])
+        const added = alertItems.map(item => ({
+            id: makeId(),
+            text: item.text,
+            at: Date.now() + settings.snoozeMinutes * 60000,
+            source: item.source || "",
+            sound: item.sound !== false
+        }))
+        Bus.ReminderBus.update(function(store) {
+            store.snoozes = store.snoozes.concat(added)
+            store.alertItems = []
+        })
+        schedule()
         hideAlert()
     }
 
@@ -544,7 +569,8 @@ Item {
             repeat: "daily",
             days: [1, 2, 3, 4, 5],
             date: ymd(new Date()),
-            enabled: true
+            enabled: true,
+            sound: true
         }
     }
 
@@ -574,7 +600,8 @@ Item {
             repeat: entry.repeat,
             days: entry.days.slice(),
             date: entry.date,
-            enabled: entry.enabled
+            enabled: entry.enabled,
+            sound: entry.sound !== false
         }
         formError = ""
         formVisible = true
@@ -603,16 +630,20 @@ Item {
             repeat: repeat,
             days: repeat === "custom" ? draft.days.slice().sort() : [],
             date: draft.date || ymd(new Date()),
-            enabled: draft.enabled !== false
+            enabled: draft.enabled !== false,
+            sound: draft.sound !== false
         }
-        if (editingIndex >= 0 && editingIndex < reminders.length)
-            reminders[editingIndex] = entry
-        else
-            reminders.push(entry)
-        reminders = reminders.slice()
+        Bus.ReminderBus.update(function(store) {
+            const next = store.reminders.slice()
+            if (editingIndex >= 0 && editingIndex < next.length)
+                next[editingIndex] = entry
+            else
+                next.push(entry)
+            store.reminders = next
+            setUnhandled(store, [entry.id], false)
+        })
         lastMinute = ""
-        clearRecord(entry.id)
-        saveStore()
+        schedule()
         formVisible = false
         formError = ""
     }
@@ -621,12 +652,12 @@ Item {
     function removeAt(index: int) {
         if (index < 0 || index >= reminders.length) return
         const entry = Object.assign({}, reminders[index], { deletedAt: Date.now() })
-        trash.push(entry)
-        reminders.splice(index, 1)
-        reminders = reminders.slice()
-        trash = trash.slice()
-        clearRecord(entry.id)
-        saveStore()
+        Bus.ReminderBus.update(function(store) {
+            store.trash = store.trash.concat([entry])
+            store.reminders = store.reminders.filter((_, i) => i !== index)
+            setUnhandled(store, [entry.id], false)
+        })
+        schedule()
         if (editingIndex === index) {
             editingIndex = -1
             formVisible = false
@@ -636,82 +667,102 @@ Item {
     function restoreTrashAt(index: int) {
         if (index < 0 || index >= trash.length) return
         const entry = normalize(trash[index])
-        reminders.push(entry)
-        trash.splice(index, 1)
-        reminders = reminders.slice()
-        trash = trash.slice()
+        Bus.ReminderBus.update(function(store) {
+            store.reminders = store.reminders.concat([entry])
+            store.trash = store.trash.filter((_, i) => i !== index)
+            setUnhandled(store, [entry.id], false)
+        })
         lastMinute = ""
-        clearRecord(entry.id)
-        saveStore()
+        schedule()
     }
 
     function purgeTrashAt(index: int) {
         if (index < 0 || index >= trash.length) return
         const entry = trash[index]
-        trash.splice(index, 1)
-        trash = trash.slice()
-        clearRecord(entry.id)
-        saveStore()
+        Bus.ReminderBus.update(function(store) {
+            store.trash = store.trash.filter((_, i) => i !== index)
+            setUnhandled(store, [entry.id], false)
+        })
     }
 
     function toggleAt(index: int) {
         if (index < 0 || index >= reminders.length) return
-        const entry = Object.assign({}, reminders[index])
-        entry.enabled = !entry.enabled
-        reminders[index] = entry
-        reminders = reminders.slice()
+        Bus.ReminderBus.update(function(store) {
+            const next = store.reminders.slice()
+            const entry = Object.assign({}, next[index], { enabled: !next[index].enabled })
+            next[index] = entry
+            store.reminders = next
+            setUnhandled(store, [entry.id], false)
+        })
         lastMinute = ""
-        clearRecord(entry.id)
-        saveStore()
+        schedule()
+    }
+
+    function toggleSoundAt(index: int) {
+        if (index < 0 || index >= reminders.length) return
+        Bus.ReminderBus.update(function(store) {
+            const next = store.reminders.slice()
+            const entry = Object.assign({}, next[index])
+            entry.sound = entry.sound === false
+            next[index] = entry
+            store.reminders = next
+        })
     }
 
     Connections {
         target: Bus.ReminderBus
-        enabled: !reminder.soloInstance
 
-        function onDataSaved(source) {
-            if (source !== reminder.instanceId)
-                reminder.reloadStore()
-        }
-
-        function onAlertFired(items, source) {
-            if (source === reminder.instanceId) return
-            reminder.alertItems = Array.isArray(items) ? items : []
-            reminder.showAlert()
-        }
-
-        function onAlertDismissed(mode, ids, source) {
-            if (source === reminder.instanceId) return
-            if (mode === "entry") {
-                const remaining = reminder.alertItems.filter(
-                    item => ids.indexOf(item.source || item.id) < 0)
-                if (remaining.length !== reminder.alertItems.length) {
-                    reminder.alertItems = remaining
-                    if (remaining.length === 0) reminder.hideAlert()
-                }
-            } else {
-                reminder.hideAlert()
-            }
+        function onLeaderIdChanged() {
+            if (!reminder.initialized) return
+            tick.running = reminder.isLeader
+            if (reminder.isLeader) reminder.check()
         }
     }
 
     Component.onCompleted: {
+        // Always point the singleton's IO at a live instance context.
+        Bus.ReminderBus.io = {
+            exists: function(file) { return FileStore.exists(file) },
+            read: function(file) { return FileStore.read(file) },
+            write: function(file, raw) { return FileStore.write(file, raw) }
+        }
+        Bus.ReminderBus.join(instanceId)
         loadStore()
-        check()
+        initialized = true
+        tick.running = isLeader
+        if (isLeader) check()
     }
 
     Component.onDestruction: {
+        Bus.ReminderBus.flush()
+        Bus.ReminderBus.leave(instanceId)
         autoClose.stop()
+        stopSound()
         alertWindow.hide()
         manager.hide()
     }
 
+    // Only the leader polls; peers are driven by ReminderBus signals.
     Timer {
         id: tick
         interval: reminder.pollInterval
         repeat: true
-        running: true
+        running: false
         onTriggered: reminder.check()
+    }
+
+    Timer {
+        id: soundTick
+        interval: Math.max(100, reminder.settings.soundInterval)
+        repeat: true
+        running: false
+        onTriggered: {
+            if (Date.now() >= reminder.soundUntil) {
+                reminder.stopSound()
+                return
+            }
+            reminder.playSoundOnce()
+        }
     }
 
     Timer {
@@ -1042,6 +1093,13 @@ Item {
                         }
                     }
 
+                    CheckBox {
+                        Layout.fillWidth: true
+                        text: "响铃"
+                        checked: reminder.draft.sound !== false
+                        onToggled: reminder.setDraft("sound", checked)
+                    }
+
                     Text {
                         Layout.fillWidth: true
                         visible: reminder.formError !== ""
@@ -1151,7 +1209,29 @@ Item {
                                     }
 
                                     Text {
+                                        text: "\uea8f"
+                                        color: modelData.sound !== false
+                                            ? reminder.settings.accentColor : reminder.settings.popupSecondaryTextColor
+                                        opacity: modelData.sound !== false ? 1 : 0.35
+                                        font.family: reminder.settings.popupIconFont.family
+                                        font.pixelSize: 13
+
+                                        ToolTip.text: modelData.sound !== false ? "触发时响铃（点击静音）" : "触发时不响铃（点击开启）"
+                                        ToolTip.visible: soundHintMouse.containsMouse
+                                        ToolTip.delay: 400
+
+                                        MouseArea {
+                                            id: soundHintMouse
+                                            anchors.fill: parent
+                                            anchors.margins: -5
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: reminder.toggleSoundAt(index)
+                                        }
+                                    }
+
+                                    Text {
                                         id: checkButton
+                                        Layout.leftMargin: 3
                                         visible: !!(reminder.unhandled && reminder.unhandled[modelData.id])
                                         text: "\ue930"
                                         color: reminder.settings.accentColor
@@ -1172,6 +1252,7 @@ Item {
                                     }
 
                                     Text {
+                                        Layout.leftMargin: 3
                                         text: "\ue70f"
                                         color: reminder.settings.popupSecondaryTextColor
                                         font.family: reminder.settings.popupIconFont.family
@@ -1186,6 +1267,7 @@ Item {
                                     }
 
                                     Text {
+                                        Layout.leftMargin: 3
                                         text: "\ue711"
                                         color: reminder.settings.popupSecondaryTextColor
                                         font.family: reminder.settings.popupIconFont.family
@@ -1352,6 +1434,39 @@ Item {
                     Item {
                         Layout.fillWidth: true
                     }
+
+                    Item {
+                        Layout.preferredWidth: 28
+                        Layout.preferredHeight: 28
+
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: 5
+                            color: muteArea.containsMouse ? reminder.settings.popupControlColor : "transparent"
+                            border.width: muteArea.containsMouse ? 1 : 0
+                            border.color: reminder.settings.popupBorderColor
+                        }
+
+                        Text {
+                            anchors.centerIn: parent
+                            text: reminder.muted ? "\ue74f" : "\ue767"
+                            color: reminder.muted ? reminder.settings.badgeColor : reminder.settings.popupTextColor
+                            font.family: reminder.settings.popupIconFont.family
+                            font.pixelSize: 14
+                        }
+
+                        ToolTip.text: reminder.muted ? "取消全局静音" : "全局静音"
+                        ToolTip.visible: muteArea.containsMouse
+                        ToolTip.delay: 400
+
+                        MouseArea {
+                            id: muteArea
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: reminder.toggleMuted()
+                        }
+                    }
                 }
             }
         }
@@ -1359,8 +1474,24 @@ Item {
 
     Window {
         id: alertWindow
+        property real reveal: 0
+
+        function appear() {
+            reveal = 0
+            reminder.placeAlert()
+            show()
+            fade.to = 1
+            fade.restart()
+        }
+
+        function leave() {
+            fade.to = 0
+            fade.restart()
+        }
+
         transientParent: null
         flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.NoDropShadowWindowHint
+            | Qt.WindowDoesNotAcceptFocus
         color: "transparent"
         width: reminder.settings.alertWidth
         height: alertColumn.implicitHeight + 32
@@ -1369,7 +1500,21 @@ Item {
             event.accepted = false
             reminder.hidePopup(true)
         }
-        onVisibleChanged: { if (!visible) autoClose.stop() }
+        onVisibleChanged: {
+            if (!visible) {
+                autoClose.stop()
+                reveal = 0
+            }
+        }
+
+        NumberAnimation {
+            id: fade
+            target: alertWindow
+            property: "reveal"
+            duration: to === 1 ? reminder.settings.popupOpenDuration : reminder.settings.popupCloseDuration
+            easing.type: to === 1 ? Easing.OutCubic : Easing.InCubic
+            onFinished: { if (to === 0) alertWindow.hide() }
+        }
 
         Rectangle {
             anchors.fill: parent
@@ -1377,6 +1522,9 @@ Item {
             color: reminder.settings.popupColor
             border.width: 1
             border.color: reminder.settings.popupBorderColor
+            opacity: alertWindow.reveal
+            scale: 0.85 + alertWindow.reveal * 0.15
+            transformOrigin: reminder.edge === "bottom" ? Item.Bottom : Item.Top
 
             ColumnLayout {
                 id: alertColumn
@@ -1476,13 +1624,13 @@ Item {
 
                     PopupButton {
                         label: "稍后 " + reminder.settings.snoozeMinutes + " 分钟"
-                        onTriggered: reminder.snoozeAlerts(true)
+                        onTriggered: reminder.snoozeAlerts()
                     }
 
                     PopupButton {
                         label: "知道了"
                         accent: true
-                        onTriggered: reminder.acknowledgeAlerts(true)
+                        onTriggered: reminder.acknowledgeAlerts()
                     }
                 }
             }

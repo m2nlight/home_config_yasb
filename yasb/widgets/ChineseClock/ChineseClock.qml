@@ -21,6 +21,17 @@ Label {
         readonly property string everyPrefix: "每"
         readonly property string today: "今天"
         readonly property string tomorrow: "明天"
+        readonly property string yesterday: "昨天"
+        readonly property string localTime: "本地时间"
+        readonly property string sameTime: "时间相同"
+        readonly property string ahead: "快"
+        readonly property string behind: "慢"
+        readonly property string cities: "世界时钟"
+        readonly property string showCityOnBar: "在栏上显示"
+        readonly property string addCity: "添加城市"
+        readonly property string searchCity: "搜索城市"
+        readonly property string noCityFound: "未找到城市"
+        readonly property string deleteCity: "删除城市"
         readonly property string once: "仅一次"
         readonly property string snoozedUntil: "已延后至"
         readonly property string timerRingsAt: "响铃"
@@ -216,7 +227,12 @@ Label {
         property string alternateFormat: "yyyy'年'M'月'd'日' HH:mm:ss dddd"
         property string locale: "zh_CN"
         property bool showLunar: true
+        // City display: "both" = 中文 (English), "zh" = 中文, "en" = English
+        property string cityNameMode: "both"
+        // The first one shows on the bar until you pick another in the popup; empty for local time
         property var timeZones: []
+        // Names the city on the bar
+        property bool tooltip: true
         property bool showWeekNumbers: false
         // false leaves only the calendar
         property bool showAlarms: true
@@ -607,9 +623,14 @@ Label {
                     continue
                 }
                 const old = cards.get(i)
-                if (old.id !== row.id || old.time !== row.time
-                        || old.info !== row.info || old.on !== row.on)
-                    cards.set(i, row)
+                let changed = false
+                for (const key of Object.keys(row)) {
+                    if (old[key] !== row[key]) {
+                        changed = true
+                        break
+                    }
+                }
+                if (changed) cards.set(i, row)
             }
             if (cards.count > rows.length)
                 cards.remove(rows.length, cards.count - rows.length)
@@ -716,6 +737,170 @@ Label {
         }
     }
 
+    // Display-only translation of IANA time-zone city names; canonical names stay English
+    // so TimeZones.addCity / removeCity / showCity keep working.
+    component CityNames: QtObject {
+        property string mode: "both"
+
+        readonly property var zh: ({
+            "Shanghai": "上海", "Beijing": "北京", "Guangzhou": "广州", "Shenzhen": "深圳",
+            "Chengdu": "成都", "Chongqing": "重庆", "Hangzhou": "杭州", "Nanjing": "南京",
+            "Wuhan": "武汉", "Xi'an": "西安", "Tianjin": "天津", "Shenyang": "沈阳",
+            "Harbin": "哈尔滨", "Jinan": "济南", "Qingdao": "青岛", "Zhengzhou": "郑州",
+            "Changsha": "长沙", "Fuzhou": "福州", "Xiamen": "厦门", "Kunming": "昆明",
+            "Nanning": "南宁", "Haikou": "海口", "Urumqi": "乌鲁木齐", "Lhasa": "拉萨",
+            "Hong Kong": "香港", "Macau": "澳门", "Taipei": "台北", "Tokyo": "东京",
+            "Osaka": "大阪", "Nagoya": "名古屋", "Sapporo": "札幌", "Fukuoka": "福冈",
+            "Seoul": "首尔", "Pyongyang": "平壤", "Ulaanbaatar": "乌兰巴托",
+            "Singapore": "新加坡", "Bangkok": "曼谷", "Jakarta": "雅加达", "Manila": "马尼拉",
+            "Hanoi": "河内", "Ho Chi Minh City": "胡志明市", "Phnom Penh": "金边",
+            "Vientiane": "万象", "Yangon": "仰光", "Kuala Lumpur": "吉隆坡",
+            "Dhaka": "达卡", "Kathmandu": "加德满都", "Colombo": "科伦坡",
+            "New Delhi": "新德里", "Mumbai": "孟买", "Kolkata": "加尔各答",
+            "Chennai": "金奈", "Bengaluru": "班加罗尔", "Hyderabad": "海得拉巴",
+            "Karachi": "卡拉奇", "Lahore": "拉合尔", "Islamabad": "伊斯兰堡",
+            "Tashkent": "塔什干", "Almaty": "阿拉木图", "Astana": "阿斯塔纳",
+            "Bishkek": "比什凯克", "Dushanbe": "杜尚别", "Ashgabat": "阿什哈巴德",
+            "Dubai": "迪拜", "Abu Dhabi": "阿布扎比", "Doha": "多哈",
+            "Riyadh": "利雅得", "Jeddah": "吉达", "Kuwait": "科威特城",
+            "Baghdad": "巴格达", "Tehran": "德黑兰", "Jerusalem": "耶路撒冷",
+            "Amman": "安曼", "Beirut": "贝鲁特", "Damascus": "大马士革",
+            "Istanbul": "伊斯坦布尔", "Ankara": "安卡拉", "Tbilisi": "第比利斯",
+            "Yerevan": "埃里温", "Baku": "巴库",
+            "London": "伦敦", "Dublin": "都柏林", "Paris": "巴黎", "Berlin": "柏林",
+            "Madrid": "马德里", "Barcelona": "巴塞罗那", "Rome": "罗马",
+            "Milan": "米兰", "Venice": "威尼斯", "Amsterdam": "阿姆斯特丹",
+            "Brussels": "布鲁塞尔", "Vienna": "维也纳", "Zurich": "苏黎世",
+            "Geneva": "日内瓦", "Prague": "布拉格", "Warsaw": "华沙",
+            "Budapest": "布达佩斯", "Stockholm": "斯德哥尔摩", "Oslo": "奥斯陆",
+            "Copenhagen": "哥本哈根", "Helsinki": "赫尔辛基", "Athens": "雅典",
+            "Lisbon": "里斯本", "Munich": "慕尼黑", "Hamburg": "汉堡",
+            "Frankfurt": "法兰克福", "Moscow": "莫斯科", "Saint Petersburg": "圣彼得堡",
+            "Kyiv": "基辅", "Bucharest": "布加勒斯特", "Sofia": "索非亚",
+            "Belgrade": "贝尔格莱德", "Zagreb": "萨格勒布", "Tallinn": "塔林",
+            "Riga": "里加", "Vilnius": "维尔纽斯", "Reykjavik": "雷克雅未克",
+            "New York": "纽约", "Los Angeles": "洛杉矶", "San Francisco": "旧金山",
+            "San Diego": "圣迭戈", "San Jose": "圣何塞", "Sacramento": "萨克拉门托",
+            "Seattle": "西雅图", "Portland": "波特兰", "Las Vegas": "拉斯维加斯",
+            "Phoenix": "菲尼克斯", "Denver": "丹佛", "Chicago": "芝加哥",
+            "Dallas": "达拉斯", "Houston": "休斯敦", "Austin": "奥斯汀",
+            "Miami": "迈阿密", "Atlanta": "亚特兰大", "Boston": "波士顿",
+            "Washington": "华盛顿", "Philadelphia": "费城", "Detroit": "底特律",
+            "Minneapolis": "明尼阿波利斯", "New Orleans": "新奥尔良",
+            "Salt Lake City": "盐湖城", "Honolulu": "檀香山", "Anchorage": "安克雷奇",
+            "Toronto": "多伦多", "Vancouver": "温哥华", "Montreal": "蒙特利尔",
+            "Ottawa": "渥太华", "Calgary": "卡尔加里", "Edmonton": "埃德蒙顿",
+            "Mexico City": "墨西哥城", "Havana": "哈瓦那", "Panama": "巴拿马城",
+            "Bogota": "波哥大", "Lima": "利马", "Santiago": "圣地亚哥",
+            "Buenos Aires": "布宜诺斯艾利斯", "Sao Paulo": "圣保罗",
+            "Rio de Janeiro": "里约热内卢", "Brasilia": "巴西利亚", "Montevideo": "蒙得维的亚",
+            "Cairo": "开罗", "Casablanca": "卡萨布兰卡", "Lagos": "拉各斯",
+            "Nairobi": "内罗毕", "Johannesburg": "约翰内斯堡", "Cape Town": "开普敦",
+            "Sydney": "悉尼", "Melbourne": "墨尔本", "Brisbane": "布里斯班",
+            "Perth": "珀斯", "Adelaide": "阿德莱德", "Hobart": "霍巴特",
+            "Darwin": "达尔文", "Canberra": "堪培拉", "Auckland": "奥克兰",
+            "Wellington": "惠灵顿", "Christchurch": "基督城"
+        })
+
+        function label(name: string): string {
+            const chinese = zh[name]
+            if (!chinese) return name
+            if (mode === "zh") return chinese
+            if (mode === "en") return name
+            return `${chinese} (${name})`
+        }
+    }
+
+    component CityCard: Card {
+        id: cityCard
+
+        required property var model
+
+        time: model.time
+        info: model.text
+        textEnd: removeButton.x
+
+        HoverHandler {
+            id: cityHover
+        }
+
+        Rectangle {
+            anchors.fill: parent
+            radius: parent.radius
+            visible: cityHover.hovered
+            color: chineseClock.settings.popupHoverColor
+        }
+
+        // On the bar now
+        Rectangle {
+            x: 1
+            anchors.verticalCenter: parent.verticalCenter
+            width: 3
+            height: 16
+            radius: 1.5
+            visible: cityCard.model.shown
+            color: chineseClock.settings.accentColor
+        }
+
+        MouseArea {
+            anchors.fill: parent
+            Accessible.role: Accessible.Button
+            Accessible.name: `${chineseClock.tr.showCityOnBar} ${cityCard.model.name}`
+            Accessible.onPressAction: chineseClock.showCity(cityCard.model.zoneName)
+            onClicked: chineseClock.showCity(cityCard.model.zoneName)
+        }
+
+        IconButton {
+            id: removeButton
+
+            objectName: "remove"
+            anchors.right: parent.right
+            anchors.rightMargin: 12
+            anchors.verticalCenter: parent.verticalCenter
+            visible: cityCard.model.saved && cityHover.hovered
+            text: chineseClock.settings.icons.remove
+            size: 14
+            Accessible.name: `${chineseClock.tr.deleteCity} ${cityCard.model.name}`
+            onClicked: zones.removeCity(cityCard.model.zoneName)
+        }
+    }
+
+    // A city in the search results
+    component CityRow: AbstractButton {
+        id: cityRow
+
+        required property var modelData
+
+        width: ListView.view?.width ?? 0
+        implicitHeight: 32
+        leftPadding: 10
+        rightPadding: 14
+        hoverEnabled: true
+        Accessible.name: modelData.label ?? modelData.name ?? ""
+        onClicked: chineseClock.saveCity(modelData.zoneName ?? modelData.name)
+        contentItem: RowLayout {
+            Text {
+                Layout.fillWidth: true
+                text: cityRow.modelData.label ?? cityRow.modelData.name ?? ""
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                font: chineseClock.settings.popupFont
+                color: chineseClock.settings.popupTextColor
+            }
+
+            Text {
+                text: chineseClock.minute ? chineseClock.zoneTime(cityRow.modelData.zone) : ""
+                textFormat: Text.PlainText
+                font: chineseClock.settings.popupSmallFont
+                color: chineseClock.settings.popupSecondaryTextColor
+            }
+        }
+        background: Rectangle {
+            radius: 4
+            color: cityRow.hovered || cityRow.visualFocus ? chineseClock.settings.popupHoverColor : "transparent"
+        }
+    }
+
     required property BarBase bar
     readonly property Theme theme: bar.theme
     readonly property Settings settings: Settings {
@@ -725,13 +910,18 @@ Label {
     }
     readonly property Strings tr: Strings {}
     readonly property LunarCalendar lunar: LunarCalendar {}
+    readonly property CityNames cityNames: CityNames { mode: chineseClock.settings.cityNameMode }
 
     property bool showAlternate: false
-    property int timeZoneIndex: 0
+    // The city picked on a clock with its own timeZones, the others share zones.shownCity
+    property string ownCity: ""
 
     readonly property string activeFormat: showAlternate ? settings.alternateFormat : settings.format
-    readonly property string timeZone: settings.timeZones.length > 0
-        ? settings.timeZones[timeZoneIndex % settings.timeZones.length] : ""
+    readonly property var shownCity: {
+        const name = settings.timeZones.length > 0 ? ownCity : zones.shownCity
+        return cities.find(city => city.name === name) ?? cities[0]
+    }
+    readonly property string timeZone: shownCity.zone
     readonly property var locale: settings.locale ? Qt.locale(settings.locale) : Qt.locale()
     readonly property bool dark: theme.dark
     readonly property string edge: bar.edge
@@ -744,6 +934,8 @@ Label {
     readonly property bool rings: Boolean(alarms.ringing)
     // The one on the bar
     readonly property var nextTimer: alarms.timers[0] ?? null
+    // Updates the time in the cities
+    property int minute: 0
 
     // {id, time, text, on}
     readonly property var alarmCards: alarms.alarms.map(alarm => ({
@@ -753,7 +945,25 @@ Label {
         on: alarm.on
     }))
 
-    // "alarm", "timer" or empty; editId 0 is a new alarm
+    // {name, zone, saved, label}, canonical name stays English for TimeZones calls
+    readonly property var cities: {
+        const own = (settings.timeZones.length > 0 ? settings.timeZones : [""]).map(zone => ({
+            name: isLocal(zone) ? tr.localTime : zone.split("/").pop().replace(/_/g, " "), zone: zone, saved: false }))
+        const all = own.concat(zones.cities.filter(city => !own.some(other => other.name === city.name))
+            .map(city => ({ name: city.name, zone: city.zone, saved: true })))
+        return all.map(city => Object.assign({}, city, { label: cityNames.label(city.name) }))
+    }
+    // {name, zoneName, time, text, saved, shown}
+    readonly property var cityCards: minute && cities.map(city => ({
+        name: city.label,
+        zoneName: city.name,
+        time: zoneTime(city.zone),
+        text: cityText(city),
+        saved: city.saved,
+        shown: city.name === shownCity.name
+    }))
+
+    // "alarm", "timer", "city" or empty; editId 0 is a new alarm
     property string editor: ""
     property int editId: 0
     property var editDays: []
@@ -762,6 +972,8 @@ Label {
     color: chineseClock.settings.popupTextColor
     font: chineseClock.settings.font
     verticalAlignment: Text.AlignVCenter
+    horizontalAlignment: sideways ? Text.AlignHCenter : Text.AlignLeft
+    wrapMode: sideways ? Text.WordWrap : Text.NoWrap
     // Room for the timer
     rightPadding: timeLeft.visible && !sideways ? timeLeft.width + 10 : 0
     bottomPadding: timeLeft.visible && sideways ? timeLeft.height + 4 : 0
@@ -826,6 +1038,7 @@ Label {
         const formatted = zones.format(timeZone, activeFormat, settings.locale)
         const dayText = lunarText()
         text = dayText ? dayText + "  " + formatted : formatted
+        minute = Math.floor(Date.now() / 60000)
         syncCalendarToday(false)
         tick.interval = nextTick()
         tick.restart()
@@ -836,8 +1049,8 @@ Label {
     }
 
     function nextTimeZone() {
-        if (settings.timeZones.length > 1)
-            timeZoneIndex = (timeZoneIndex + 1) % settings.timeZones.length
+        if (cities.length > 1)
+            showCity(cities[(cities.indexOf(shownCity) + 1) % cities.length].name)
     }
 
     function toggleCalendar() {
@@ -851,6 +1064,8 @@ Label {
         syncCalendarToday(true)
         tabs.currentIndex = 0
         editor = ""
+        // It may still be fading out
+        ringWindow.hide()
         placePopup()
         calendar.open()
     }
@@ -898,12 +1113,61 @@ Label {
     function ringText(ring: var): string {
         if (ring.kind === "alarm")
             return ring.name ? timeText(ring.at) : ""
+        return durationText(ring.duration)
+    }
+
+    function durationText(seconds: int): string {
         const parts = [
-            [Math.floor(ring.duration / 3600), tr.hours],
-            [Math.floor(ring.duration / 60) % 60, tr.minutes],
-            [ring.duration % 60, tr.seconds]
+            [Math.floor(seconds / 3600), tr.hours],
+            [Math.floor(seconds / 60) % 60, tr.minutes],
+            [seconds % 60, tr.seconds]
         ]
         return parts.filter(part => part[0] > 0).map(part => part.join(" ")).join(" ")
+    }
+
+    function zoneTime(zone: string): string {
+        return zones.format(zone, settings.alarmFormat, settings.locale)
+    }
+
+    function isLocal(zone: string): bool {
+        return zone === "" || zone === "local"
+    }
+
+    function cityText(city: var): string {
+        const name = city.label || cityNames.label(city.name)
+        if (isLocal(city.zone))
+            return name
+        const minutes = zones.minutesAhead(city.zone)
+        const [day, today] = [city.zone, ""].map(zone => zones.format(zone, "yyyyMMdd", "C"))
+        return [
+            name,
+            day > today ? tr.tomorrow : day < today ? tr.yesterday : "",
+            minutes === 0 ? tr.sameTime
+                : `${durationText(Math.abs(minutes) * 60)} ${minutes > 0 ? tr.ahead : tr.behind}`
+        ].filter(part => part).join("，")
+    }
+
+    function findCities(query: string): var {
+        const q = query.trim().toLowerCase()
+        if (q === "") return []
+        // TimeZones searches English names only; combine its results with Chinese matches
+        // from the full city list returned by zones.findCities("").
+        const found = zones.findCities(q).slice()
+        const seen = new Set(found.map(city => city.name))
+        for (const city of zones.findCities("")) {
+            const chinese = cityNames.zh[city.name] ?? ""
+            if (seen.has(city.name)) continue
+            if (chinese.includes(q) || cityNames.label(city.name).toLowerCase().includes(q)) {
+                found.push(city)
+                seen.add(city.name)
+            }
+        }
+        return found.map(city => ({
+            name: city.name,
+            zone: city.zone,
+            label: cityNames.label(city.name),
+            zoneName: city.name
+        }))
     }
 
     function leftText(seconds: int): string {
@@ -974,6 +1238,24 @@ Label {
         editor = ""
     }
 
+    function addCity() {
+        cityField.text = ""
+        editor = "city"
+        cityField.forceActiveFocus()
+    }
+
+    function showCity(name: string) {
+        if (settings.timeZones.length > 0)
+            ownCity = name
+        else
+            zones.showCity(name)
+    }
+
+    function saveCity(name: string) {
+        zones.addCity(name)
+        editor = ""
+    }
+
     TimeZones {
         id: zones
     }
@@ -1034,7 +1316,10 @@ Label {
     }
 
     MouseArea {
+        id: mouseArea
+
         anchors.fill: parent
+        hoverEnabled: true
         acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
         onClicked: mouse => {
             if (mouse.button === Qt.LeftButton)
@@ -1044,6 +1329,16 @@ Label {
             else
                 chineseClock.toggleFormat()
         }
+    }
+
+    ToolTip {
+        objectName: "tooltip"
+        popupType: Popup.Window
+        visible: chineseClock.settings.tooltip && mouseArea.containsMouse && !chineseClock.isLocal(chineseClock.timeZone) && !calendar.visible && !chineseClock.rings
+        delay: 400
+        text: chineseClock.minute ? chineseClock.cityText(chineseClock.shownCity) : ""
+        x: chineseClock.edge === "left" ? chineseClock.width + 6 : chineseClock.edge === "right" ? -implicitWidth - 6 : (chineseClock.width - implicitWidth) / 2
+        y: chineseClock.sideways ? (chineseClock.height - implicitHeight) / 2 : chineseClock.edge === "bottom" ? -implicitHeight - 6 : chineseClock.height + 6
     }
 
     PopupWindow {
@@ -1115,7 +1410,8 @@ Label {
             border.color: chineseClock.settings.popupBorderColor
             opacity: ringWindow.reveal
             scale: 0.85 + ringWindow.reveal * 0.15
-            transformOrigin: chineseClock.edge === "bottom" ? Item.Bottom : Item.Top
+            transformOrigin: chineseClock.edge === "bottom" ? Item.Bottom : chineseClock.edge === "left" ? Item.Left
+                : chineseClock.edge === "right" ? Item.Right : Item.Top
             palette.active.accent: chineseClock.settings.accentColor
             palette.inactive.accent: chineseClock.settings.accentColor
 
@@ -1217,8 +1513,12 @@ Label {
         enter: NumberAnimation { target: calendar; property: "reveal"; to: 1; duration: chineseClock.settings.popupOpenDuration; easing.type: Easing.OutCubic }
         exit: NumberAnimation { target: calendar; property: "reveal"; to: 0; duration: chineseClock.settings.popupCloseDuration; easing.type: Easing.InCubic }
         onVisibleChanged: {
-            if (!visible)
-                reveal = 0
+            if (visible)
+                return
+            reveal = 0
+            // It waited for the popup to close
+            if (chineseClock.rings)
+                ringWindow.appear()
         }
 
         Rectangle {
@@ -1233,7 +1533,8 @@ Label {
             border.color: chineseClock.settings.popupBorderColor
             opacity: calendar.reveal
             scale: 0.85 + calendar.reveal * 0.15
-            transformOrigin: chineseClock.edge === "bottom" ? Item.Bottom : Item.Top
+            transformOrigin: chineseClock.edge === "bottom" ? Item.Bottom : chineseClock.edge === "left" ? Item.Left
+                : chineseClock.edge === "right" ? Item.Right : Item.Top
 
             TabBar {
                 id: tabs
@@ -1246,13 +1547,15 @@ Label {
                 background: null
 
                 Repeater {
-                    model: [chineseClock.tr.calendar, chineseClock.tr.alarms, chineseClock.tr.timer]
+                    model: [chineseClock.tr.calendar, chineseClock.tr.alarms, chineseClock.tr.timer, chineseClock.tr.cities]
 
                     delegate: TabButton {
                         required property string modelData
 
                         text: modelData
                         font: chineseClock.settings.popupTabFont
+                        leftPadding: 8
+                        rightPadding: 8
                         onClicked: chineseClock.editor = ""
                     }
                 }
@@ -1689,6 +1992,80 @@ Label {
                     other: chineseClock.tr.cancel
                     onMainClicked: chineseClock.startTimer()
                     onOtherClicked: chineseClock.editor = ""
+                }
+            }
+
+            // Cities page
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.margins: 16
+                anchors.topMargin: 59
+                visible: chineseClock.editor === "" && tabs.currentIndex === 3
+                spacing: 12
+
+                CardList {
+                    objectName: "cities"
+                    rows: chineseClock.cityCards
+                    delegate: CityCard {}
+                }
+
+                Button {
+                    objectName: "addCity"
+                    Layout.fillWidth: true
+                    text: chineseClock.tr.addCity
+                    highlighted: true
+                    onClicked: chineseClock.addCity()
+                }
+            }
+
+            // City search
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.margins: 16
+                anchors.topMargin: 59
+                visible: chineseClock.editor === "city"
+                spacing: 8
+
+                TextField {
+                    id: cityField
+
+                    objectName: "search"
+                    ContextMenu.menu: null
+                    Layout.fillWidth: true
+                    placeholderText: chineseClock.tr.searchCity
+                    onAccepted: {
+                        if (text.trim() !== "" && cityList.count > 0)
+                            chineseClock.saveCity(cityList.model[0].name)
+                    }
+                }
+
+                ListView {
+                    id: cityList
+
+                    objectName: "found"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    model: chineseClock.findCities(cityField.text)
+                    delegate: CityRow {}
+                    ScrollBar.vertical: ScrollBar {}
+
+                    Text {
+                        anchors.centerIn: parent
+                        visible: parent.count === 0
+                        text: chineseClock.tr.noCityFound
+                        textFormat: Text.PlainText
+                        font: chineseClock.settings.popupFont
+                        color: chineseClock.settings.popupSecondaryTextColor
+                    }
+                }
+
+                Button {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 4
+                    text: chineseClock.tr.cancel
+                    onClicked: chineseClock.editor = ""
                 }
             }
         }
